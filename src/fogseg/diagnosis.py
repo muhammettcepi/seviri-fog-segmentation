@@ -10,7 +10,7 @@ import xarray as xr
 
 from fogseg.labels import FOG, OBSCURED, LabelParams, local_std
 from fogseg.splits import read_splits, selection_cases
-from fogseg.validation import METAR_DTYPES, TRUTH_NO, TRUTH_YES, deduplicate, night_of
+from fogseg.validation import TRUTH_NO, TRUTH_YES, night_of, read_case_table
 
 CAUSES = ["twilight", "no_data", "low_btd", "band", "texture", "small_blob_or_other"]
 CATEGORICAL_VARIABLES = ["ceiling_amount", "auto", "slot", "fog_other_slot"]
@@ -50,13 +50,7 @@ def read_selection_cases(
     The split file must have been drawn with `split_parameters`, see `splits.read_splits`.
     """
     splits = read_splits(split_path, split_parameters)
-    if not cases_path.exists():
-        raise FileNotFoundError(f"{cases_path} not found; run `fogseg validate` first")
-
-    cases = pd.read_csv(
-        cases_path, dtype={"station": str, **METAR_DTYPES}, parse_dates=["scene_time", "night"]
-    ).fillna({"ceiling_amount": ""})
-    return selection_cases(deduplicate(cases), splits, season_start, stations_cfg)
+    return selection_cases(read_case_table(cases_path), splits, season_start, stations_cfg)
 
 
 def scene_index(store: xr.Dataset, scene_times: pd.Series, name: str) -> np.ndarray:
