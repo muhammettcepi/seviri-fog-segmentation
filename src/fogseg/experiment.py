@@ -34,6 +34,8 @@ SCORE_COLUMNS = ["value", *COUNT_NAMES, "pod", "far", "csi", "n_cases"]
 CV_COLUMNS = ["fold", "value", "matched", *SCORE_COLUMNS[1:]]
 UNSCORED = dict.fromkeys(SCORE_COLUMNS, np.nan)
 
+RULE_MODE = "fixed"
+
 PHASE_B_VARIANTS: list[tuple[str, dict]] = [
     ("1 baseline", {}),
     ("2 texture btd_std3", {"texture": "btd_std3"}),
@@ -66,12 +68,20 @@ def scored_cases(cases: pd.DataFrame) -> pd.DataFrame:
     return scored.assign(case=np.arange(len(scored)))
 
 
+def check_rule_mode(mode: str, command: str) -> None:
+    """Refuse a dynamic `labels.mode` for a command that studies the fixed rule, whatever else is configured."""
+    if mode not in (RULE_MODE, "teacher"):
+        raise ValueError(
+            f"{command} studies the fixed rule and needs labels.mode fixed or teacher, not {mode!r}"
+        )
+
+
 def experiment_cases(
     cfg: dict, season: str, with_held_out: bool = False
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """The scored selection cases and the scored held-out cases of a season, split by its frozen folds.
 
-    `fogseg validate` leaves the held-out cases out of its case table, so without `with_held_out` the
+    The cases are those of the fixed rule, whatever `labels.mode` is. `fogseg validate` leaves the held-out cases out of its case table, so without `with_held_out` the
     held-out part is empty. The held-out run reads the table of `fogseg validate --open-held-out`
     instead; both tables hold the same selection cases.
     """
@@ -80,7 +90,7 @@ def experiment_cases(
     expected = split_parameters(stations_cfg, season, *season_days(cfg, season))
     splits = read_splits(splits_path(data_dir, season), expected)
     suffix = "_with_held_out" if with_held_out else ""
-    cases_path = data_dir / f"cases_{cfg['labels']['mode']}_{season}{suffix}.csv"
+    cases_path = data_dir / f"cases_{RULE_MODE}_{season}{suffix}.csv"
     if with_held_out and not cases_path.exists():
         raise FileNotFoundError(
             f"{cases_path} not found; it holds the held-out cases: run "

@@ -20,15 +20,6 @@ TABLE_COLUMNS = ["section", "variable", "statistic", "fls_missed", "no_fls"]
 UNKNOWN = "unknown"
 
 
-def check_fixed_mode(mode: str) -> None:
-    """Refuse labels of any mode but fixed, whose one threshold the cause bands are set around."""
-    if mode != "fixed":
-        raise ValueError(
-            f"The diagnosis needs the fixed labels, not {mode!r}: its cause bands lie around the one "
-            "fixed threshold (btd_fixed) the labels were made with"
-        )
-
-
 def btd_band(params: LabelParams) -> tuple[float, float]:
     """The BTD band the labels leave undecided: a BTD at or below its low edge is clear ground, not fog.
 
