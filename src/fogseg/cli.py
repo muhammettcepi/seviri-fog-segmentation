@@ -223,6 +223,7 @@ def cmd_validate(args: argparse.Namespace) -> None:
     from fogseg.splits import assign_folds, held_out_part, read_splits, split_parameters, splits_path
     from fogseg.validation import (
         check_season_allowed,
+        deduplicate,
         observation_paths,
         read_observations,
         score_table,
@@ -271,7 +272,9 @@ def cmd_validate(args: argparse.Namespace) -> None:
     # Held-out cases stay out of the tables unless they are opened on purpose, which is logged
     suffix, held_out_state, n_held_out = "", "no split", 0
     if split_path is not None:
-        cases = assign_folds(cases, splits, season_start(cfg, args.season), stations_cfg)
+        # One case per scene and pixel before the held-out cases go: a METAR and a SYNOP report at one pixel
+        # then land in one set, the same one whether the held-out cases are opened or not
+        cases = assign_folds(deduplicate(cases), splits, season_start(cfg, args.season), stations_cfg)
         is_held_out = held_out_part(cases, stations_cfg["n_folds"]) != "selection"
         n_held_out = int(is_held_out.sum())
         if args.open_held_out:

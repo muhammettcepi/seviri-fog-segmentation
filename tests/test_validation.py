@@ -26,7 +26,7 @@ from fogseg.config import load_config
 from fogseg.label_store import label_dataset, label_store_path
 from fogseg.labels import OBSCURED
 from fogseg.parallax import apparent_position
-from fogseg.splits import grid_cells, make_splits, splits_path
+from fogseg.splits import grid_cells, make_splits, splits_path, station_cell
 from fogseg.validation import (
     CASE_COLUMNS,
     TRUTH_NO,
@@ -854,6 +854,35 @@ def test_validate_opens_the_held_out_cases_on_request_and_logs_each_opening(tmp_
     assert openings["held_out_cases"].tolist() == [2, 2]
     assert "opening 2 listed in" in caplog.text
     assert not (data_dir / "cases_fixed_2023-24.csv").exists()
+
+
+def test_a_pixel_shared_by_a_held_out_and_a_selection_station_is_in_one_set_either_way(tmp_path):
+    # FOG (METAR) and its SYNOP twin 2 km east share a pixel but lie in different 0.02 degree cells; FOG's
+    # cell is held out. The pair is one case, METAR first, so it is held out whether or not it is opened.
+    args = validate_setup(tmp_path, [FOG_AND_CLEAR[0]])
+    cfg = load_config(args.config)
+    cfg["stations"]["station_cell_deg"] = 0.02
+    args.config.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    twin = observation_frame([("10637", "synop", "2023-11-21T00:12")]).assign(
+        lat=GRID_LAT0 - 0.2, lon=GRID_LON0 + 0.23, visibility_m=500.0
+    )
+    twin.to_csv(tmp_path / "stations" / "observations_synop.csv", index=False)
+    write_splits(args, fold=1)
+    split_file = splits_path(tmp_path / "stations", "2023-24")
+    splits = pd.read_csv(split_file)
+    fog_cell = station_cell([GRID_LON0 + 0.2], [GRID_LAT0 - 0.2], 0.02)[0]
+    assert station_cell([GRID_LON0 + 0.23], [GRID_LAT0 - 0.2], 0.02)[0] != fog_cell
+    splits.loc[splits["key"] == fog_cell, "fold"] = 5
+    splits.to_csv(split_file, index=False)
+
+    cmd_validate(args)
+    args.open_held_out = True
+    cmd_validate(args)
+
+    data_dir = tmp_path / "stations"
+    assert pd.read_csv(data_dir / "cases_fixed_2023-24.csv").empty
+    opened = pd.read_csv(data_dir / "cases_fixed_2023-24_with_held_out.csv", dtype={"station": str})
+    assert opened["station"].tolist() == ["FOG"]
 
 
 def test_validate_refuses_to_open_held_out_cases_outside_the_tuning_season(tmp_path):
