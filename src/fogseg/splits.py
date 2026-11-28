@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -11,16 +12,66 @@ import pandas as pd
 NIGHT_BLOCK, STATION_CELL = "night_block", "station_cell"
 # A station is used up to 5 km from its pixel centre, so it can lie just beyond the edge pixels of the grid
 CELL_PAD_DEG = 0.1
+# The config values that decide the folds; the split file records them, so a later config edit cannot
+# silently move cases between the selection and the held-out set
+SPLIT_CONFIG_KEYS = ("n_folds", "night_block_days", "station_cell_deg", "seed")
 
 
 def splits_path(data_dir: Path, season: str) -> Path:
     return data_dir / f"splits_{season}.csv"
 
 
-def read_splits(path: Path) -> pd.DataFrame:
-    """The split file that `fogseg split` wrote; nothing may be fitted or chosen without it."""
+def parameters_path(split_path: Path) -> Path:
+    """The file next to the split file that records what it was drawn with."""
+    return split_path.with_suffix(".json")
+
+
+def split_parameters(
+    stations_cfg: dict, season: str, first_day: np.datetime64, last_day: np.datetime64
+) -> dict:
+    """What a split of `season` is drawn with: its days and the config values in `SPLIT_CONFIG_KEYS`."""
+    return {
+        "season": season,
+        "first_day": str(np.datetime64(first_day, "D")),
+        "last_day": str(np.datetime64(last_day, "D")),
+        **{key: stations_cfg[key] for key in SPLIT_CONFIG_KEYS},
+    }
+
+
+def write_splits(path: Path, splits: pd.DataFrame, parameters: dict) -> None:
+    """Write the split file and, next to it, the parameters it was drawn with."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    splits.to_csv(path, index=False)
+    parameters_path(path).write_text(
+        json.dumps(parameters, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
+def read_splits(path: Path, parameters: dict) -> pd.DataFrame:
+    """The split file that `fogseg split` wrote; nothing may be fitted or chosen without it.
+
+    It must have been drawn with `parameters` (see `split_parameters`): with another fold count, seed,
+    cell size or block length, other cases would be held out than the file says.
+    """
     if not path.exists():
         raise FileNotFoundError(f"{path} not found; run `fogseg split` first")
+    recorded_path = parameters_path(path)
+    if not recorded_path.exists():
+        raise FileNotFoundError(
+            f"{recorded_path} not found: {path} was drawn before its parameters were recorded. Redraw it with "
+            "`fogseg split --overwrite`; the same config draws the same folds"
+        )
+    recorded = json.loads(recorded_path.read_text(encoding="utf-8"))
+    differing = {
+        key: (recorded.get(key), value) for key, value in parameters.items() if recorded.get(key) != value
+    }
+    if differing:
+        changes = ", ".join(f"{key} {old!r} -> {new!r}" for key, (old, new) in differing.items())
+        raise ValueError(
+            f"{path} was drawn with other settings than the config has now ({changes}), so other cases would "
+            "be held out. Restore the config, or redraw with `fogseg split --overwrite` only if the "
+            "evaluation is meant to change"
+        )
     return pd.read_csv(path)
 
 

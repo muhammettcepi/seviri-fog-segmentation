@@ -16,6 +16,7 @@ from helpers import (
     TEST_PARAMS,
     add_station_grid,
     label_scenes,
+    save_splits,
 )
 
 from fogseg.build import variable_length_strings
@@ -29,7 +30,8 @@ from fogseg.diagnosis import (
     read_selection_cases,
 )
 from fogseg.label_store import label_dataset, label_store_path
-from fogseg.splits import grid_cells, make_splits, splits_path
+from fogseg.splits import grid_cells, make_splits, split_parameters, splits_path
+from fogseg.validation import season_days
 
 PARAMS = TEST_PARAMS
 SCENE_TIMES = pd.to_datetime(
@@ -320,12 +322,26 @@ def diagnose_setup(tmp_path: Path) -> argparse.Namespace:
         cells,
         cfg["stations"],
     )
-    splits.assign(fold=1).to_csv(splits_path(data_dir, "2023-24"), index=False)
+    save_splits(cfg, splits.assign(fold=1))
     return argparse.Namespace(config=config_path, season=None)
 
 
 def validate_cases(args: argparse.Namespace) -> None:
-    cmd_validate(argparse.Namespace(config=args.config, labels=None, season="2023-24", final=False))
+    cmd_validate(
+        argparse.Namespace(
+            config=args.config, labels=None, season="2023-24", final=False, open_held_out=False
+        )
+    )
+
+
+def selection_kwargs(tmp_path: Path, cfg: dict) -> dict:
+    return {
+        "cases_path": tmp_path / "stations" / "cases_fixed_2023-24.csv",
+        "split_path": splits_path(tmp_path / "stations", "2023-24"),
+        "split_parameters": split_parameters(cfg["stations"], "2023-24", *season_days(cfg, "2023-24")),
+        "season_start": np.datetime64("2023-10-01"),
+        "stations_cfg": cfg["stations"],
+    }
 
 
 def test_diagnose_writes_the_table_and_logs_the_first_causes(tmp_path, caplog):
@@ -367,12 +383,7 @@ def test_read_selection_cases_drops_the_held_out_cases(tmp_path):
     cfg = load_config(args.config)
     stations_cfg = cfg["stations"]
     split_path = splits_path(tmp_path / "stations", "2023-24")
-    kwargs = {
-        "cases_path": tmp_path / "stations" / "cases_fixed_2023-24.csv",
-        "split_path": split_path,
-        "season_start": np.datetime64("2023-10-01"),
-        "stations_cfg": stations_cfg,
-    }
+    kwargs = selection_kwargs(tmp_path, cfg)
 
     assert len(read_selection_cases(**kwargs)) == 3
 
@@ -391,14 +402,35 @@ def test_read_selection_cases_counts_a_metar_and_synop_pair_at_one_pixel_and_sce
     synop_twin = cases[cases["station"] == "MISS"].assign(source="synop", station="10001")
     pd.concat([synop_twin, cases]).to_csv(cases_path, index=False)
 
-    selection = read_selection_cases(
-        cases_path,
-        splits_path(tmp_path / "stations", "2023-24"),
-        np.datetime64("2023-10-01"),
-        cfg["stations"],
-    )
+    selection = read_selection_cases(**selection_kwargs(tmp_path, cfg))
 
     assert sorted(selection["station"]) == ["CLEAR", "HIT", "MISS"]
+
+
+def test_diagnose_refuses_cases_made_from_other_labels(tmp_path):
+    args = diagnose_setup(tmp_path)
+    validate_cases(args)
+    cfg = load_config(args.config)
+    label_dataset(
+        Path(cfg["data"]["processed_path"]),
+        label_store_path(tmp_path / "labels", "fixed"),
+        "fixed",
+        dataclasses.replace(TEST_PARAMS, btd_fixed=3.0),
+        overwrite=True,
+    )
+
+    with pytest.raises(ValueError, match="label_store changed.*fogseg validate"):
+        cmd_diagnose(args)
+    assert not list((tmp_path / "stations").glob("diagnosis_*"))
+
+
+def test_diagnose_refuses_cases_without_a_record_of_their_inputs(tmp_path):
+    args = diagnose_setup(tmp_path)
+    validate_cases(args)
+    (tmp_path / "stations" / "cases_fixed_2023-24.json").unlink()
+
+    with pytest.raises(FileNotFoundError, match="fogseg validate"):
+        cmd_diagnose(args)
 
 
 def test_diagnose_refuses_labels_that_are_not_fixed_mode(tmp_path):

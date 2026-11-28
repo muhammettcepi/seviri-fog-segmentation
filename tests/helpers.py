@@ -6,12 +6,24 @@ import datetime as dt
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import xarray as xr
 from pyproj import CRS
 
 from fogseg.build import variable_length_strings
 from fogseg.dynamic_threshold import DynamicParams
 from fogseg.labels import LabelParams
+from fogseg.splits import split_parameters, splits_path, write_splits
+from fogseg.validation import season_days
+
+
+def save_splits(cfg: dict, splits: pd.DataFrame, season: str = "2023-24") -> Path:
+    """Write `splits` as `fogseg split` does, with the parameters of `cfg` recorded next to it."""
+    stations_cfg = cfg["stations"]
+    path = splits_path(Path(stations_cfg["data_dir"]), season)
+    write_splits(path, splits, split_parameters(stations_cfg, season, *season_days(cfg, season)))
+    return path
+
 
 # The real SEVIRI geostationary projection and our Central Europe crop, but with 4 x 6 big pixels
 GEOS = CRS.from_proj4("+proj=geos +h=35785831 +a=6378169 +rf=295.488065897014 +lon_0=0 +units=m +no_defs")

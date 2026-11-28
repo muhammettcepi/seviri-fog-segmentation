@@ -1,6 +1,7 @@
 """Tests for the station truth rule, the matching and the case table."""
 
 import argparse
+import json
 import logging
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from helpers import (
     LABEL_NY,
     TEST_PARAMS,
     make_station_dataset,
+    save_splits,
 )
 
 from fogseg.cli import cmd_validate
@@ -704,9 +706,15 @@ def validate_setup(
             "ceiling_m": np.inf,
         }
     ).to_csv(data_dir / "observations_metar.csv", index=False)
-    return argparse.Namespace(
-        config=validate_config(tmp_path, dataset_path), labels=None, season="2023-24", final=False
+    args = argparse.Namespace(
+        config=validate_config(tmp_path, dataset_path),
+        labels=None,
+        season="2023-24",
+        final=False,
+        open_held_out=False,
     )
+    write_splits(args, fold=1)
+    return args
 
 
 def test_validate_writes_cases_and_scores(tmp_path, caplog):
@@ -801,30 +809,99 @@ def test_validate_warns_and_still_writes_when_no_case_matches(tmp_path, caplog):
     assert "observations_metar.csv" in caplog.text
 
 
-def write_splits(args: argparse.Namespace) -> None:
-    """The split file of season 2023-24 in the stations folder of the validate config."""
+def write_splits(args: argparse.Namespace, fold: int | None = None) -> None:
+    """The split file of season 2023-24 in the stations folder of the validate config; `fold` for every key."""
     cfg = load_config(args.config)
     with xr.open_zarr(cfg["data"]["processed_path"], consolidated=False) as data:
         cells = grid_cells(data["lon"].values, data["lat"].values, cfg["stations"]["station_cell_deg"])
-    splits = make_splits(np.datetime64("2023-10-01"), np.datetime64("2024-02-29"), cells, cfg["stations"])
-    splits.to_csv(splits_path(Path(cfg["stations"]["data_dir"]), "2023-24"), index=False)
+    splits = make_splits(*season_days(cfg, "2023-24"), cells, cfg["stations"])
+    save_splits(cfg, splits if fold is None else splits.assign(fold=fold))
 
 
-def test_validate_adds_the_folds_and_scores_the_split_in_the_tuning_season(tmp_path, caplog):
+def test_validate_leaves_the_held_out_cases_out_by_default(tmp_path, caplog):
     args = validate_setup(tmp_path)
-    write_splits(args)
+    write_splits(args, fold=5)  # every case held out
 
     with caplog.at_level(logging.INFO, logger="fogseg"):
         cmd_validate(args)
 
     data_dir = tmp_path / "stations"
-    cases = pd.read_csv(data_dir / "cases_fixed_2023-24.csv")
+    assert pd.read_csv(data_dir / "cases_fixed_2023-24.csv").empty
     scores = pd.read_csv(data_dir / "scores_fixed_2023-24.csv")
-    assert cases["night_fold"].between(1, 5).all()
-    assert cases["station_fold"].between(1, 5).all()
+    assert scores.loc[scores["view"] == "split", "group"].tolist() == ["selection"]
+    assert "2 held-out cases are left out" in caplog.text and "--open-held-out" in caplog.text
+    assert "Full count, held-out" not in caplog.text
+    assert not (data_dir / "held_out_openings.csv").exists()
+    assert not list(data_dir.glob("*_with_held_out.csv"))
+
+
+def test_validate_opens_the_held_out_cases_on_request_and_logs_each_opening(tmp_path, caplog):
+    args = validate_setup(tmp_path)
+    write_splits(args, fold=5)
+    args.open_held_out = True
+
+    with caplog.at_level(logging.INFO, logger="fogseg"):
+        cmd_validate(args)
+        cmd_validate(args)
+
+    data_dir = tmp_path / "stations"
+    cases = pd.read_csv(data_dir / "cases_fixed_2023-24_with_held_out.csv")
+    scores = pd.read_csv(data_dir / "scores_fixed_2023-24_with_held_out.csv")
+    assert len(cases) == 2 and cases["night_fold"].eq(5).all()
     assert "held_out" in scores.loc[scores["view"] == "split", "group"].tolist()
-    assert "Full count" in caplog.text
-    assert "held-out" in caplog.text
+    assert "Full count, held-out cases" in caplog.text
+    openings = pd.read_csv(data_dir / "held_out_openings.csv")
+    assert openings["held_out_cases"].tolist() == [2, 2]
+    assert "opening 2 listed in" in caplog.text
+    assert not (data_dir / "cases_fixed_2023-24.csv").exists()
+
+
+def test_validate_refuses_to_open_held_out_cases_outside_the_tuning_season(tmp_path):
+    args = validate_setup(tmp_path)
+    args.season, args.final, args.open_held_out = "2024-25", True, True
+
+    with pytest.raises(ValueError, match="tuning season only"):
+        cmd_validate(args)
+
+
+def test_validate_refuses_a_split_drawn_with_other_settings(tmp_path):
+    args = validate_setup(tmp_path)
+    cfg = load_config(args.config)
+    cfg["stations"]["seed"] = 1
+    args.config.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="seed 0 -> 1"):
+        cmd_validate(args)
+    assert not list((tmp_path / "stations").glob("cases_*"))
+
+
+def test_validate_refuses_a_split_file_without_its_parameters(tmp_path):
+    args = validate_setup(tmp_path)
+    (tmp_path / "stations" / "splits_2023-24.json").unlink()
+
+    with pytest.raises(FileNotFoundError, match="fogseg split --overwrite"):
+        cmd_validate(args)
+
+
+def test_validate_records_the_inputs_of_the_case_table(tmp_path):
+    args = validate_setup(tmp_path)
+
+    cmd_validate(args)
+
+    record = json.loads((tmp_path / "stations" / "cases_fixed_2023-24.json").read_text(encoding="utf-8"))
+    assert set(record["inputs"]) == {"label_store", "split", "observations"}
+    assert list(record["inputs"]["observations"]) == ["observations_metar.csv", "observations_synop.csv"]
+    assert record["inputs"]["observations"]["observations_synop.csv"] is None
+    assert record["details"]["held_out"] == "left out"
+
+
+def test_validate_adds_the_folds_in_the_tuning_season(tmp_path):
+    args = validate_setup(tmp_path)
+
+    cmd_validate(args)
+
+    cases = pd.read_csv(tmp_path / "stations" / "cases_fixed_2023-24.csv")
+    assert cases["night_fold"].eq(1).all() and cases["station_fold"].eq(1).all()
 
 
 def test_validate_adds_no_folds_outside_the_tuning_season(tmp_path, caplog):
@@ -845,17 +922,14 @@ def test_validate_adds_no_folds_outside_the_tuning_season(tmp_path, caplog):
     assert "fogseg split" not in caplog.text
 
 
-def test_validate_tells_to_draw_the_split_when_the_tuning_season_has_none(tmp_path, caplog):
+def test_validate_refuses_the_tuning_season_without_a_split(tmp_path):
+    # Without the split nothing says which cases are held out, so none may be scored
     args = validate_setup(tmp_path)
+    splits_path(tmp_path / "stations", "2023-24").unlink()
 
-    with caplog.at_level(logging.INFO, logger="fogseg"):
+    with pytest.raises(FileNotFoundError, match="fogseg split"):
         cmd_validate(args)
-
-    hints = [record for record in caplog.records if "fogseg split" in record.getMessage()]
-    assert len(hints) == 1
-    assert hints[0].levelno == logging.INFO
-    assert "no folds" in hints[0].getMessage()
-    assert "night_fold" not in pd.read_csv(tmp_path / "stations" / "cases_fixed_2023-24.csv").columns
+    assert not list((tmp_path / "stations").glob("cases_*"))
 
 
 def test_validate_fills_the_elevation_difference_from_the_dem_store(tmp_path):

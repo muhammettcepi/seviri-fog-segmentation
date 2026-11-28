@@ -175,6 +175,32 @@ def test_build_dem_store_over_sea_is_zero(tmp_path):
         assert (store["elevation_mean"] == 0).all() and (store["elevation_std"] == 0).all()
 
 
+def test_build_dem_store_replaces_an_old_store_through_a_part_store(tmp_path):
+    out_path = tmp_path / "dem.zarr"
+    out_path.mkdir()
+    (out_path / "old").touch()
+
+    build_dem_store(make_grid([0.1, 0.4], [60.1, 60.4]), tmp_path / "raw", out_path, lambda url, path: False)
+
+    assert not (out_path / "old").exists()
+    assert not (tmp_path / "dem.zarr.part").exists()
+
+
+def test_build_dem_store_leaves_no_store_when_writing_fails(tmp_path, monkeypatch):
+    def failing_to_zarr(self, *args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(xr.Dataset, "to_zarr", failing_to_zarr)
+    out_path = tmp_path / "dem.zarr"
+
+    with pytest.raises(OSError, match="disk full"):
+        build_dem_store(
+            make_grid([0.1, 0.4], [60.1, 60.4]), tmp_path / "raw", out_path, lambda url, path: False
+        )
+
+    assert not out_path.exists() and not (tmp_path / "dem.zarr.part").exists()
+
+
 def test_read_dem_returns_the_store(tmp_path, tile_file):
     out_path = tmp_path / "dem.zarr"
     build_dem_store(make_grid([5.25, 5.75], [45.25, 45.75]), tmp_path / "raw", out_path, copy_tile(tile_file))

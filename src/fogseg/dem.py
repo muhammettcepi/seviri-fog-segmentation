@@ -159,8 +159,18 @@ def build_dem_store(
         },
         attrs={"source": "Copernicus GLO-90 DEM, 30 arcsec block means; sea level where no tile exists"},
     )
+    # Through a .part store, so a crash never leaves a half-written DEM under the real name
+    partial = out_path.with_name(out_path.name + ".part")
+    shutil.rmtree(partial, ignore_errors=True)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    store.to_zarr(out_path, mode="w", zarr_format=3, consolidated=False)
+    try:
+        store.to_zarr(partial, mode="w", zarr_format=3, consolidated=False)
+    except BaseException:
+        shutil.rmtree(partial, ignore_errors=True)
+        raise
+    if out_path.exists():
+        shutil.rmtree(out_path)
+    partial.rename(out_path)
 
 
 def read_dem(path: Path) -> xr.Dataset | None:

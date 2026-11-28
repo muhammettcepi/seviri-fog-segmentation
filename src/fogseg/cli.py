@@ -210,20 +210,24 @@ def cmd_stations(args: argparse.Namespace) -> None:
         )
 
 
+HELD_OUT_LOG = "held_out_openings.csv"
+
+
 def cmd_validate(args: argparse.Namespace) -> None:
-    import pandas as pd
     import xarray as xr
 
     from fogseg.dem import read_dem
     from fogseg.dynamic_threshold import DynamicParams
     from fogseg.label_store import label_store_path, stored_params
-    from fogseg.splits import assign_folds, splits_path
+    from fogseg.provenance import append_opening, file_digest, input_record, write_record
+    from fogseg.splits import assign_folds, held_out_part, read_splits, split_parameters, splits_path
     from fogseg.validation import (
         check_season_allowed,
         observation_paths,
         read_observations,
         score_table,
         season_cases,
+        season_days,
         season_start,
     )
 
@@ -231,8 +235,18 @@ def cmd_validate(args: argparse.Namespace) -> None:
     labels_cfg, stations_cfg = cfg["labels"], cfg["stations"]
     mode = args.labels or labels_cfg["mode"]
     check_season_allowed(cfg, args.season, args.final)
+    is_tune_season = args.season == stations_cfg["tune_season"]
+    if args.open_held_out and not is_tune_season:
+        raise ValueError(
+            "--open-held-out applies to the tuning season only; the test season has no held-out fold"
+        )
 
     data_dir = Path(stations_cfg["data_dir"])
+    # The tuning season needs its split before anything is scored: it alone says which cases are held out
+    split_path = splits_path(data_dir, args.season) if is_tune_season else None
+    if split_path is not None:
+        expected = split_parameters(stations_cfg, args.season, *season_days(cfg, args.season))
+        splits = read_splits(split_path, expected)
     observations = read_observations(data_dir)
     dem = read_dem(Path(cfg["dem"]["out_path"]))
 
@@ -244,6 +258,8 @@ def cmd_validate(args: argparse.Namespace) -> None:
         # The hidden test must use the thresholds the labels were made with, even after a config edit.
         params, _ = stored_params(labels.attrs, DynamicParams.from_config(labels_cfg["dynamic"]))
         cases = season_cases(data, labels, observations, cfg, args.season, params, dem)
+        label_store_attrs = dict(labels.attrs)
+    label_store_created = label_store_attrs.get("created", "unknown")
 
     if cases.empty:
         log.warning(
@@ -252,39 +268,66 @@ def cmd_validate(args: argparse.Namespace) -> None:
             ", ".join(str(path) for path in observation_paths(data_dir)),
         )
 
-    split_path = splits_path(data_dir, args.season)
-    if args.season == stations_cfg["tune_season"]:
-        if split_path.exists():
-            splits = pd.read_csv(split_path)
-            start = season_start(cfg, args.season)
-            cases = assign_folds(cases, splits, start, stations_cfg)
+    # Held-out cases stay out of the tables unless they are opened on purpose, which is logged
+    suffix, held_out_state, n_held_out = "", "no split", 0
+    if split_path is not None:
+        cases = assign_folds(cases, splits, season_start(cfg, args.season), stations_cfg)
+        is_held_out = held_out_part(cases, stations_cfg["n_folds"]) != "selection"
+        n_held_out = int(is_held_out.sum())
+        if args.open_held_out:
+            suffix, held_out_state = "_with_held_out", "opened"
         else:
-            log.info("%s not found, so the cases get no folds; run `fogseg split` first", split_path)
+            held_out_state = "left out"
+            cases = cases[~is_held_out].reset_index(drop=True)
+            log.info(
+                "%d held-out cases are left out of the tables; open them once per phase with --open-held-out",
+                n_held_out,
+            )
 
     scores = score_table(cases, stations_cfg, stations_cfg["bootstrap_samples"], stations_cfg["seed"])
-    cases_path = data_dir / f"cases_{mode}_{args.season}.csv"
-    scores_path = data_dir / f"scores_{mode}_{args.season}.csv"
+    cases_path = data_dir / f"cases_{mode}_{args.season}{suffix}.csv"
+    scores_path = data_dir / f"scores_{mode}_{args.season}{suffix}.csv"
     cases.to_csv(cases_path, index=False)
     scores.to_csv(scores_path, index=False)
+    write_record(
+        cases_path,
+        input_record(label_store_attrs, split_path, observation_paths(data_dir)),
+        label_store=str(store_path),
+        season=args.season,
+        held_out=held_out_state,
+    )
 
     main = scores[scores["view"] == "main"].iloc[0]
+    scope = "selection cases" if held_out_state == "left out" else "cases"
     log.info(
-        "Season %s, %s labels, %d cases: POD %.3f, FAR %.3f, CSI %.3f, bias %.3f",
+        "Season %s, %s labels, %d %s: POD %.3f, FAR %.3f, CSI %.3f, bias %.3f",
         args.season,
         mode,
         main["n_cases"],
+        scope,
         main["pod"],
         main["far"],
         main["csi"],
         main["bias"],
     )
-    log.info("Full count, all cases: POD %.3f, FAR %.3f", main["pod_full"], main["far_full"])
-    held_out = scores[(scores["view"] == "split") & (scores["group"] == "held_out")]
-    if not held_out.empty:
-        log.info(
-            "Full count, held-out cases: POD %.3f, FAR %.3f",
-            held_out["pod_full"].iloc[0],
-            held_out["far_full"].iloc[0],
+    log.info("Full count, these %s: POD %.3f, FAR %.3f", scope, main["pod_full"], main["far_full"])
+    if held_out_state == "opened":
+        held_out = scores[(scores["view"] == "split") & (scores["group"] == "held_out")].iloc[0]
+        log.info("Full count, held-out cases: POD %.3f, FAR %.3f", held_out["pod_full"], held_out["far_full"])
+        n_openings = append_opening(
+            data_dir / HELD_OUT_LOG,
+            season=args.season,
+            mode=mode,
+            label_store_created=label_store_created,
+            split=file_digest(split_path),
+            held_out_cases=n_held_out,
+        )
+        log.warning(
+            "Opened the %d held-out cases of season %s: opening %d listed in %s",
+            n_held_out,
+            args.season,
+            n_openings,
+            data_dir / HELD_OUT_LOG,
         )
     log.info("Wrote %s and %s", cases_path, scores_path)
 
@@ -300,7 +343,7 @@ def require_tune_season(stations_cfg: dict, season: str, verb: str) -> None:
 def cmd_split(args: argparse.Namespace) -> None:
     import xarray as xr
 
-    from fogseg.splits import grid_cells, make_splits, splits_path
+    from fogseg.splits import grid_cells, make_splits, split_parameters, splits_path, write_splits
     from fogseg.validation import season_days
 
     cfg = load_config(args.config)
@@ -317,8 +360,7 @@ def cmd_split(args: argparse.Namespace) -> None:
         cells = grid_cells(data["lon"].values, data["lat"].values, stations_cfg["station_cell_deg"])
     first_day, last_day = season_days(cfg, season)
     splits = make_splits(first_day, last_day, cells, stations_cfg)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    splits.to_csv(out_path, index=False)
+    write_splits(out_path, splits, split_parameters(stations_cfg, season, first_day, last_day))
     log.info("Wrote %d night blocks and station cells to %s", len(splits), out_path)
 
 
@@ -330,8 +372,9 @@ def cmd_diagnose(args: argparse.Namespace) -> None:
     from fogseg.diagnosis import case_features, check_fixed_mode, diagnosis_table, read_selection_cases
     from fogseg.label_store import check_labels_match, label_store_path
     from fogseg.labels import LabelParams
-    from fogseg.splits import splits_path
-    from fogseg.validation import season_start
+    from fogseg.provenance import check_record, input_record
+    from fogseg.splits import split_parameters, splits_path
+    from fogseg.validation import observation_paths, season_days, season_start
 
     cfg = load_config(args.config)
     labels_cfg, stations_cfg = cfg["labels"], cfg["stations"]
@@ -341,12 +384,8 @@ def cmd_diagnose(args: argparse.Namespace) -> None:
     mode = labels_cfg["mode"]
     check_fixed_mode(mode)
     data_dir = Path(stations_cfg["data_dir"])
-    cases = read_selection_cases(
-        data_dir / f"cases_{mode}_{season}.csv",
-        splits_path(data_dir, season),
-        season_start(cfg, season),
-        stations_cfg,
-    )
+    cases_path = data_dir / f"cases_{mode}_{season}.csv"
+    split_path = splits_path(data_dir, season)
 
     era5_path = Path(cfg["era5"]["out_path"])
     if not era5_path.exists():
@@ -360,6 +399,16 @@ def cmd_diagnose(args: argparse.Namespace) -> None:
             stack.enter_context(xr.open_zarr(era5_path, consolidated=False)) if era5_path.exists() else None
         )
         check_labels_match(data, labels)
+        cases = read_selection_cases(
+            cases_path,
+            split_path,
+            split_parameters(stations_cfg, season, *season_days(cfg, season)),
+            season_start(cfg, season),
+            stations_cfg,
+        )
+        # The case labels come from the table and the other slots from the store: both must be the same labels
+        current = input_record(dict(labels.attrs), split_path, observation_paths(data_dir))
+        check_record(cases_path, current, f"fogseg validate --season {season}")
         cases = case_features(data, labels, era5, cases)
         params = LabelParams.from_config(labels.attrs)
 
@@ -413,7 +462,7 @@ def cmd_tune(args: argparse.Namespace) -> None:
     from fogseg.dynamic_threshold import DynamicParams
     from fogseg.label_store import label_store_path
     from fogseg.labels import LabelParams
-    from fogseg.splits import read_splits, selection_cases, splits_path
+    from fogseg.splits import read_splits, selection_cases, split_parameters, splits_path
     from fogseg.tuning import tune_parameter
     from fogseg.validation import (
         TRUTH_NO,
@@ -422,6 +471,7 @@ def cmd_tune(args: argparse.Namespace) -> None:
         observation_paths,
         read_observations,
         season_cases,
+        season_days,
         season_start,
     )
 
@@ -433,7 +483,7 @@ def cmd_tune(args: argparse.Namespace) -> None:
 
     data_dir = Path(stations_cfg["data_dir"])
     split_path = splits_path(data_dir, season)
-    splits = read_splits(split_path)
+    splits = read_splits(split_path, split_parameters(stations_cfg, season, *season_days(cfg, season)))
     observations = read_observations(data_dir)
 
     # The store only supplies the scenes: every case is relabelled below, so either mode's store will do.
@@ -674,6 +724,12 @@ def main() -> None:
     validate.add_argument("--season", required=True, help="season name from the config, e.g. 2023-24")
     validate.add_argument(
         "--final", action="store_true", help="allow the test season, which is scored once at the end"
+    )
+    validate.add_argument(
+        "--open-held-out",
+        action="store_true",
+        help="also score the held-out cases of the tuning season, once per phase; written to *_with_held_out.csv "
+        f"and listed in {HELD_OUT_LOG}",
     )
     validate.set_defaults(func=cmd_validate)
 

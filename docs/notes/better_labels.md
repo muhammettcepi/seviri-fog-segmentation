@@ -24,6 +24,16 @@ Everything is measured on the 2023-24 training season. The 2024-25 test season w
   with a blocked four-fold cross-validation. `fogseg tune` and `fogseg diagnose` read only these cases and refuse to
   run without the split file.
 
+The code holds to this:
+
+- `fogseg split` records what it drew the folds with (season, `n_folds`, `night_block_days`, `station_cell_deg`,
+  `seed`) in `splits_2023-24.json`. Every reader refuses a split whose record differs from the config, since other
+  cases would then be held out.
+- `fogseg validate` leaves the held-out cases out of its tables. `--open-held-out` scores them too: it writes
+  `*_with_held_out.csv` and adds a line to `held_out_openings.csv`, so every opening is on record.
+- `validate` records the inputs of its case table (label store, split file, observation tables) in
+  `cases_<mode>_<season>.json`, and `diagnose` refuses a case table whose inputs have changed since.
+
 **The split was redrawn on 22 November 2026.** The first version built its cells from the region bbox and pushed
 every station east of 20° E into the 18–20° E column, whose six cells all drew folds 2–4: no eastern station was ever
 held out by station, and folds 2 and 4 were larger. The baseline table and the first causes of the misses below are
@@ -161,6 +171,7 @@ fogseg stations --source metar               # re-parses the cached METARs into 
 fogseg dem                                   # dem_ceu.zarr, ~3 min, 405 GLO-90 tiles from AWS
 fogseg era5                                  # era5_ceu.zarr, needs ~/.cdsapirc
 fogseg split                                 # stations/splits_2023-24.csv, once (--overwrite redraws it)
-fogseg validate --season 2023-24             # cases and scores, with folds and strata
+fogseg validate --season 2023-24             # selection cases and scores, with folds and strata
+fogseg validate --season 2023-24 --open-held-out   # the held-out cases too: once per phase, logged
 fogseg diagnose                              # stations/diagnosis_2023-24.csv, selection cases only
 ```

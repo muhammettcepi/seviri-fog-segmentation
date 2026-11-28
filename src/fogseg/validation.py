@@ -460,10 +460,16 @@ def bin_name(low: float, high: float) -> str:
 
 
 def split_views(pooled: pd.DataFrame, n_folds: int) -> list[View]:
-    """The selection cases, the held-out cases, and the held-out cases by what is unseen in them."""
+    """The selection cases, the held-out cases, and the held-out cases by what is unseen in them.
+
+    Only the selection row when the held-out cases were left out of the table.
+    """
     part = held_out_part(pooled, n_folds)
+    selection = [View("split", "selection", pooled[part == "selection"])]
+    if (part == "selection").all():
+        return selection
     return [
-        View("split", "selection", pooled[part == "selection"]),
+        *selection,
         View("split", "held_out", pooled[part != "selection"]),
         View("split", "held_out_nights", pooled[part == "nights"]),
         View("split", "held_out_stations", pooled[part == "stations"]),

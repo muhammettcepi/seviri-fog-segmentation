@@ -3,7 +3,6 @@
 import argparse
 import dataclasses
 import logging
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -22,6 +21,7 @@ from helpers import (
     TEST_DYNAMIC,
     TEST_PARAMS,
     make_planted_dataset,
+    save_splits,
 )
 
 from fogseg import tuning
@@ -348,7 +348,7 @@ def write_splits(args: argparse.Namespace, held_out_stations: tuple[str, ...] = 
         stations_cfg["station_cell_deg"],
     )
     splits.loc[splits["key"].isin(held_out_cells), "fold"] = stations_cfg["n_folds"]
-    splits.to_csv(splits_path(Path(stations_cfg["data_dir"]), "2023-24"), index=False)
+    save_splits(cfg, splits)
 
 
 def tune_setup(tmp_path, offset: float = 4.0, mode: str = "dynamic") -> argparse.Namespace:
@@ -473,6 +473,16 @@ def test_tune_without_a_split_file_names_the_command(tmp_path):
     with pytest.raises(FileNotFoundError, match="fogseg split"):
         cmd_tune(args)
     assert not list((tmp_path / "stations").glob("tuning_*.csv"))
+
+
+def test_tune_refuses_a_split_drawn_with_other_settings(tmp_path):
+    args = tune_setup(tmp_path)
+    cfg = load_config(args.config)
+    cfg["stations"]["n_folds"] = 4
+    args.config.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="n_folds 5 -> 4"):
+        cmd_tune(args)
 
 
 def test_tune_never_sees_the_held_out_cases(tmp_path, monkeypatch):

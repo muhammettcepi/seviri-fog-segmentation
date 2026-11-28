@@ -292,6 +292,6 @@ fogseg stations              # station reports for the check; SYNOP takes many h
 fogseg dem                   # dem_ceu.zarr, ~3 min
 fogseg era5                  # era5_ceu.zarr (needs ~/.cdsapirc)
 fogseg split                 # held-out nights and stations of the training season, once
-fogseg validate --season 2023-24
+fogseg validate --season 2023-24   # selection cases; add --open-held-out to score the held-out set (logged)
 fogseg diagnose              # why visible fog is missed, selection cases only
 ```

@@ -185,7 +185,7 @@ fogseg stations                       # METAR and SYNOP reports (no account need
 fogseg dem                            # terrain height per pixel (public AWS bucket, ~3 min)
 fogseg era5                           # ERA5 fields per scene; needs a CDS key in ~/.cdsapirc
 fogseg split                          # held-out nights and stations, written once
-fogseg validate --season 2023-24      # score labels.mode against the stations
+fogseg validate --season 2023-24      # score labels.mode against the stations (held-out cases left out)
 fogseg diagnose                       # why visible fog is missed, selection cases only
 fogseg tune                           # tuning grids on the selection cases of the training season
 

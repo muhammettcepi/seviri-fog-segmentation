@@ -39,10 +39,17 @@ def btd_band(params: LabelParams) -> tuple[float, float]:
 
 
 def read_selection_cases(
-    cases_path: Path, split_path: Path, season_start: np.datetime64, stations_cfg: dict
+    cases_path: Path,
+    split_path: Path,
+    split_parameters: dict,
+    season_start: np.datetime64,
+    stations_cfg: dict,
 ) -> pd.DataFrame:
-    """The selection cases of the table `fogseg validate` wrote, one per scene and pixel as in the score table."""
-    splits = read_splits(split_path)
+    """The selection cases of the table `fogseg validate` wrote, one per scene and pixel as in the score table.
+
+    The split file must have been drawn with `split_parameters`, see `splits.read_splits`.
+    """
+    splits = read_splits(split_path, split_parameters)
     if not cases_path.exists():
         raise FileNotFoundError(f"{cases_path} not found; run `fogseg validate` first")
 
