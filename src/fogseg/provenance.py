@@ -16,6 +16,16 @@ from pathlib import Path
 import fogseg
 
 CHUNK_BYTES = 1 << 20
+OPENING_FIELDS = [
+    "opened",
+    "command",
+    "season",
+    "mode",
+    "label_store_created",
+    "split",
+    "held_out_cases",
+    "fogseg_version",
+]
 
 
 def record_path(table_path: Path) -> Path:
@@ -59,17 +69,40 @@ def write_record(table_path: Path, inputs: dict, **details: object) -> None:
     record_path(table_path).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def append_opening(log_path: Path, **entry: object) -> int:
-    """Add one line to the log of held-out openings; the number of openings it now lists."""
+def append_opening(
+    log_path: Path,
+    command: str,
+    season: str,
+    mode: str,
+    label_store_created: str,
+    split: str | None,
+    held_out_cases: int,
+) -> int:
+    """Add one line to the log of held-out openings; the number of openings it now lists.
+
+    Every command that opens the held-out set writes the same `OPENING_FIELDS`, so the log stays one table.
+    """
     row = {
         "opened": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
-        **entry,
+        "command": command,
+        "season": season,
+        "mode": mode,
+        "label_store_created": label_store_created,
+        "split": split,
+        "held_out_cases": held_out_cases,
         "fogseg_version": fogseg.__version__,
     }
     is_new = not log_path.exists()
+    if not is_new:
+        with log_path.open(encoding="utf-8", newline="") as file:
+            header = next(csv.reader(file), [])
+        if header != OPENING_FIELDS:
+            raise ValueError(
+                f"{log_path} has the columns {header}, not {OPENING_FIELDS}; keep it and start a new one"
+            )
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a", encoding="utf-8", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=list(row))
+        writer = csv.DictWriter(file, fieldnames=OPENING_FIELDS)
         if is_new:
             writer.writeheader()
         writer.writerow(row)

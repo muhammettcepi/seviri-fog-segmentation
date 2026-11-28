@@ -26,6 +26,7 @@ from fogseg.config import load_config
 from fogseg.label_store import label_dataset, label_store_path
 from fogseg.labels import OBSCURED
 from fogseg.parallax import apparent_position
+from fogseg.provenance import append_opening
 from fogseg.splits import grid_cells, make_splits, splits_path, station_cell
 from fogseg.validation import (
     CASE_COLUMNS,
@@ -852,6 +853,7 @@ def test_validate_opens_the_held_out_cases_on_request_and_logs_each_opening(tmp_
     assert "Full count, held-out cases" in caplog.text
     openings = pd.read_csv(data_dir / "held_out_openings.csv")
     assert openings["held_out_cases"].tolist() == [2, 2]
+    assert openings["command"].tolist() == ["validate --open-held-out"] * 2
     assert "opening 2 listed in" in caplog.text
     assert not (data_dir / "cases_fixed_2023-24.csv").exists()
 
@@ -883,6 +885,15 @@ def test_a_pixel_shared_by_a_held_out_and_a_selection_station_is_in_one_set_eith
     assert pd.read_csv(data_dir / "cases_fixed_2023-24.csv").empty
     opened = pd.read_csv(data_dir / "cases_fixed_2023-24_with_held_out.csv", dtype={"station": str})
     assert opened["station"].tolist() == ["FOG"]
+
+
+def test_the_openings_log_refuses_a_file_with_other_columns(tmp_path):
+    log_path = tmp_path / "held_out_openings.csv"
+    log_path.write_text("opened,season\n2026-11-01,2023-24\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="columns"):
+        append_opening(log_path, "validate --open-held-out", "2023-24", "fixed", "t", None, 1)
+    assert log_path.read_text(encoding="utf-8") == "opened,season\n2026-11-01,2023-24\n"
 
 
 def test_validate_refuses_to_open_held_out_cases_outside_the_tuning_season(tmp_path):

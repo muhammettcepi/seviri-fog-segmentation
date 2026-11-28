@@ -319,6 +319,7 @@ def cmd_validate(args: argparse.Namespace) -> None:
         log.info("Full count, held-out cases: POD %.3f, FAR %.3f", held_out["pod_full"], held_out["far_full"])
         n_openings = append_opening(
             data_dir / HELD_OUT_LOG,
+            command="validate --open-held-out",
             season=args.season,
             mode=mode,
             label_store_created=label_store_created,
