@@ -48,6 +48,7 @@ CASE_COLUMNS = [
 ]
 METAR_DTYPES = {"auto": "boolean", "ceiling_amount": str, "shallow_fog": "boolean"}
 METAR_EMPTY = {"auto": pd.NA, "ceiling_amount": "", "shallow_fog": pd.NA}
+CEILING_RANGE_COLUMNS = ["ceiling_low_m", "ceiling_high_m"]
 
 
 def truth_array(is_yes: np.ndarray, is_no: np.ndarray) -> np.ndarray:
@@ -58,13 +59,17 @@ def truth_array(is_yes: np.ndarray, is_no: np.ndarray) -> np.ndarray:
     return truth
 
 
-def fls_truth(visibility_m: np.ndarray, ceiling_m: np.ndarray, limit_m: float) -> np.ndarray:
-    """Fog / low-stratus truth: yes if visibility or cloud ceiling is below the limit, no if both are known.
+def fls_truth(
+    visibility_m: np.ndarray, ceiling_low_m: np.ndarray, ceiling_high_m: np.ndarray, limit_m: float
+) -> np.ndarray:
+    """Fog / low-stratus truth: yes if visibility or cloud ceiling is below the limit, no if both are not.
 
-    A ceiling of infinity means no cloud layer and counts as known; NaN means unknown.
+    The ceiling is known to lie between `ceiling_low_m` and `ceiling_high_m` (equal when it is known
+    exactly): it is below the limit when even the highest it can be is, and not when even the lowest is
+    not. A ceiling of infinity means no cloud layer and counts as known; NaN means unknown.
     """
-    is_yes = (visibility_m < limit_m) | (ceiling_m < limit_m)
-    is_no = (visibility_m >= limit_m) & (ceiling_m >= limit_m)
+    is_yes = (visibility_m < limit_m) | (ceiling_high_m < limit_m)
+    is_no = (visibility_m >= limit_m) & (ceiling_low_m >= limit_m)
     return truth_array(is_yes, is_no)
 
 
@@ -199,10 +204,18 @@ def on_grid_stations(data: xr.Dataset, observations: pd.DataFrame, stations_cfg:
 def with_metar_columns(observations: pd.DataFrame) -> pd.DataFrame:
     """The observations with `auto`, `ceiling_amount` and `shallow_fog`, empty where a table has none of them.
 
-    Empty means NA for the two flags and "" for the ceiling amount, as in the SYNOP rows.
+    Empty means NA for the two flags and "" for the ceiling amount, as in the SYNOP rows. A table written
+    before the ceiling range existed gets `ceiling_m` as both ends of it, which is exact where it is known.
     """
     missing = {name: empty for name, empty in METAR_EMPTY.items() if name not in observations}
     filled = observations.assign(**missing).fillna({"ceiling_amount": ""})
+    ceiling = filled["ceiling_m"].astype(float)
+    filled = filled.assign(
+        **{
+            name: filled[name].astype(float).fillna(ceiling) if name in filled else ceiling
+            for name in CEILING_RANGE_COLUMNS
+        }
+    )
     return filled.astype(METAR_DTYPES)
 
 
@@ -254,7 +267,10 @@ def station_cases(
         night=night_of(matched["scene_time"]),
         slot=matched["scene_time"].dt.strftime("%H:%M"),
         truth_fls=fls_truth(
-            matched["visibility_m"].values, matched["ceiling_m"].values, stations_cfg["truth_limit_m"]
+            matched["visibility_m"].values,
+            matched["ceiling_low_m"].values,
+            matched["ceiling_high_m"].values,
+            stations_cfg["truth_limit_m"],
         ),
         truth_fog=fog_truth(matched["visibility_m"].values, stations_cfg["truth_limit_m"]),
         label=labels["label"].isel(at_cases).values,

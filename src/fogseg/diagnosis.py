@@ -12,8 +12,6 @@ from fogseg.labels import FOG, OBSCURED, LabelParams, local_std
 from fogseg.splits import read_splits, selection_cases
 from fogseg.validation import METAR_DTYPES, TRUTH_NO, TRUTH_YES, deduplicate, night_of
 
-LOW_BTD_K = 3.5
-BAND_HIGH_K = 4.5
 CAUSES = ["twilight", "no_data", "low_btd", "band", "texture", "small_blob_or_other"]
 CATEGORICAL_VARIABLES = ["ceiling_amount", "auto", "slot", "fog_other_slot"]
 NUMERIC_VARIABLES = ["ir108_minus_wv062", "t2m_minus_ir108", "elevation_diff_m"]
@@ -23,12 +21,21 @@ UNKNOWN = "unknown"
 
 
 def check_fixed_mode(mode: str) -> None:
-    """Refuse labels of any mode but fixed, which the cause bands are set for."""
+    """Refuse labels of any mode but fixed, whose one threshold the cause bands are set around."""
     if mode != "fixed":
         raise ValueError(
-            f"The diagnosis needs the fixed labels, not {mode!r}: its cause bands at {LOW_BTD_K} and "
-            f"{BAND_HIGH_K} K are defined around the fixed 4.0 K threshold"
+            f"The diagnosis needs the fixed labels, not {mode!r}: its cause bands lie around the one "
+            "fixed threshold (btd_fixed) the labels were made with"
         )
+
+
+def btd_band(params: LabelParams) -> tuple[float, float]:
+    """The BTD band the labels leave undecided: a BTD at or below its low edge is clear ground, not fog.
+
+    It is `btd_fixed` plus or minus `uncertainty_band` (3.5 and 4.5 K for the 4.0 K rule); a smooth,
+    warm pixel needs a BTD of at least the high edge to be fog.
+    """
+    return params.btd_fixed - params.uncertainty_band, params.btd_fixed + params.uncertainty_band
 
 
 def read_selection_cases(
@@ -103,13 +110,17 @@ def case_features(
 
 
 def first_cause(cases: pd.DataFrame, params: LabelParams) -> pd.Series:
-    """The first labelling rule, in the order the rules are checked, that explains why a case is not fog."""
+    """The first labelling rule, in the order the rules are checked, that explains why a case is not fog.
+
+    `low_btd` and `band` are below and inside the undecided BTD band of `params`, see `btd_band`.
+    """
     sza, btd, std = (cases[name].to_numpy() for name in ("sza", "btd", "ir108_std3"))
+    band_low, band_high = btd_band(params)
     conditions = [
         sza <= params.night_min_sza,
         np.isnan(btd),
-        btd <= LOW_BTD_K,
-        (btd < BAND_HIGH_K) & (std < params.smooth_max_std),
+        btd <= band_low,
+        (btd < band_high) & (std < params.smooth_max_std),
         std >= params.smooth_max_std,
     ]
     return pd.Series(np.select(conditions, CAUSES[:-1], default=CAUSES[-1]), index=cases.index)
@@ -132,7 +143,7 @@ def first_cause_rows(missed: pd.DataFrame, params: LabelParams) -> list[tuple]:
 
 
 def low_btd_rows(missed: pd.DataFrame, no_fls: pd.DataFrame) -> list[tuple]:
-    """Side by side, the categories and quantiles of the visible night cases at a BTD of 3.5 K or less."""
+    """Side by side, the categories and quantiles of the visible night cases at or below the BTD band."""
     rows = []
     for variable in CATEGORICAL_VARIABLES:
         names = {"fls_missed": category_names(missed[variable]), "no_fls": category_names(no_fls[variable])}
@@ -157,14 +168,16 @@ def diagnosis_table(cases: pd.DataFrame, params: LabelParams) -> pd.DataFrame:
     """Why visible FLS reports are missed and, for the low-BTD misses, how they differ from no-FLS reports.
 
     A miss is a visible case with FLS truth that the label does not mark as fog, an ignored label included.
-    The `low_btd` section looks at visible night cases with a BTD of `LOW_BTD_K` or less.
+    The `low_btd` section looks at visible night cases with a BTD at or below the low edge of the band
+    (3.5 K for the 4.0 K rule).
     """
     visible = cases[~cases["hidden"] & (cases["label"] != OBSCURED)]
     missed = visible[(visible["truth_fls"] == TRUTH_YES) & (visible["label"] != FOG)]
     no_fls = visible[visible["truth_fls"] == TRUTH_NO]
+    band_low, _ = btd_band(params)
 
     def low_btd_night(group: pd.DataFrame) -> pd.DataFrame:
-        return group[(group["sza"] > params.night_min_sza) & (group["btd"] <= LOW_BTD_K)]
+        return group[(group["sza"] > params.night_min_sza) & (group["btd"] <= band_low)]
 
     rows = first_cause_rows(missed, params) + low_btd_rows(low_btd_night(missed), low_btd_night(no_fls))
     return pd.DataFrame(rows, columns=TABLE_COLUMNS)

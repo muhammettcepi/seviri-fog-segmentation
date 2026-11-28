@@ -1,6 +1,7 @@
 """Tests for the diagnosis of the missed station fog."""
 
 import argparse
+import dataclasses
 import logging
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from fogseg.build import variable_length_strings
 from fogseg.cli import cmd_diagnose, cmd_validate
 from fogseg.config import load_config
 from fogseg.diagnosis import (
+    btd_band,
     case_features,
     diagnosis_table,
     first_cause,
@@ -78,10 +80,11 @@ def pixel_cases(scene_times: np.ndarray, pixels: list[tuple[int, int]]) -> pd.Da
 
 
 def test_first_cause_order():
+    # PARAMS leave 2.0 to 3.0 K undecided: btd_fixed 2.5 plus or minus the 0.5 K band
     cases = pd.DataFrame(
         {
             "sza": [90, 100, 100, 100, 100, 100],
-            "btd": [5.0, np.nan, 2.0, 4.2, 5.0, 5.0],
+            "btd": [5.0, np.nan, 2.0, 2.7, 5.0, 5.0],
             "ir108_std3": [0.1, 0.1, 0.1, 0.1, 2.0, 0.1],
         }
     )
@@ -96,8 +99,29 @@ def test_first_cause_order():
 
 
 def test_first_cause_band_needs_a_smooth_top():
-    cases = pd.DataFrame({"sza": [100], "btd": [4.2], "ir108_std3": [2.0]})
+    cases = pd.DataFrame({"sza": [100], "btd": [2.7], "ir108_std3": [2.0]})
     assert first_cause(cases, PARAMS).tolist() == ["texture"]
+
+
+def test_first_cause_bands_follow_the_threshold_of_the_labels():
+    cases = pd.DataFrame({"sza": [100, 100], "btd": [3.2, 4.2], "ir108_std3": [0.1, 0.1]})
+
+    rule_4k = dataclasses.replace(PARAMS, btd_fixed=4.0)
+    rule_3k = dataclasses.replace(PARAMS, btd_fixed=3.0)
+
+    assert btd_band(rule_4k) == (3.5, 4.5)
+    assert first_cause(cases, rule_4k).tolist() == ["low_btd", "band"]
+    assert first_cause(cases, rule_3k).tolist() == ["band", "small_blob_or_other"]
+
+
+def test_low_btd_section_follows_the_threshold_of_the_labels():
+    cases = pd.DataFrame([case_row(1, 0, btd=3.2, ceiling_amount="OVC")]).astype({"auto": "boolean"})
+
+    rule_4k = diagnosis_table(cases, dataclasses.replace(PARAMS, btd_fixed=4.0))
+    rule_3k = diagnosis_table(cases, dataclasses.replace(PARAMS, btd_fixed=3.0))
+
+    assert lookup(rule_4k, "low_btd", "ceiling_amount", "share:OVC")["fls_missed"] == pytest.approx(1.0)
+    assert rule_3k[rule_3k["variable"] == "ceiling_amount"].empty
 
 
 def test_features_read_the_channels_at_the_pixel_of_the_case():
@@ -177,7 +201,7 @@ def cases_fixture() -> pd.DataFrame:
         case_row(1, 0, hidden=True),
         case_row(1, 2),
         case_row(1, 255, sza=90.0, btd=5.0),
-        case_row(1, 255, btd=4.2),
+        case_row(1, 255, btd=2.7),
     ]
     return pd.DataFrame(rows).astype({"auto": "boolean"})
 
@@ -384,7 +408,7 @@ def test_diagnose_refuses_labels_that_are_not_fixed_mode(tmp_path):
     cfg["labels"]["mode"] = "dynamic"
     args.config.write_text(yaml.safe_dump(cfg), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="fixed 4.0 K"):
+    with pytest.raises(ValueError, match="fixed labels"):
         cmd_diagnose(args)
     assert not list((tmp_path / "stations").glob("diagnosis_*"))
 

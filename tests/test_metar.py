@@ -2,7 +2,14 @@ import math
 
 import pytest
 
-from fogseg.metar import ceiling_amount, ceiling_m, has_shallow_fog, is_auto, prevailing_visibility_m
+from fogseg.metar import (
+    ceiling_amount,
+    ceiling_m,
+    ceiling_range_m,
+    has_shallow_fog,
+    is_auto,
+    prevailing_visibility_m,
+)
 
 
 def test_visibility_from_main_body():
@@ -146,6 +153,32 @@ def test_a_layer_of_unknown_amount_below_the_known_ceiling_makes_the_ceiling_unk
     metar = f"EHAM 010050Z AUTO 22004KT 9999 {layers} 08/07 Q1019"
     assert math.isnan(ceiling_m(metar))
     assert ceiling_amount(metar) == ""
+
+
+FT = 100 * 0.3048  # metres per hundred feet
+
+
+@pytest.mark.parametrize(
+    ("layers", "low", "high"),
+    [
+        ("BKN004", 4 * FT, 4 * FT),  # known ceiling
+        ("FEW040", math.inf, math.inf),  # cloud but no ceiling
+        ("///040", 40 * FT, math.inf),  # the unknown layer may be the ceiling, or there is none
+        ("FEW010 ///040", 40 * FT, math.inf),
+        ("///003 BKN008", 3 * FT, 8 * FT),  # the ceiling is the unknown layer or the BKN above it
+        ("BKN002 ///010", 2 * FT, 2 * FT),  # an unknown layer above the ceiling does not matter
+        ("BKN///", math.nan, math.nan),  # nothing bounds a ceiling of unknown base
+        ("//////", math.nan, math.nan),
+    ],
+)
+def test_ceiling_range_bounds_the_ceiling(layers, low, high):
+    metar = f"EHAM 010050Z AUTO 22004KT 9999 {layers} 08/07 Q1019"
+    assert ceiling_range_m(metar) == (pytest.approx(low, nan_ok=True), pytest.approx(high, nan_ok=True))
+
+
+def test_ceiling_range_without_cloud_information_is_unknown():
+    low, high = ceiling_range_m("EDDF 010050Z 22005KT 9999 05/02 Q1020")
+    assert math.isnan(low) and math.isnan(high)
 
 
 def test_a_layer_of_unknown_amount_above_the_ceiling_does_not_hide_it():

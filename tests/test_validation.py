@@ -88,9 +88,33 @@ def observation_frame(rows: list[tuple[str, str, str]]) -> pd.DataFrame:
 def test_fls_truth_edges():
     visibility = np.array([999, 1000, 5000, np.nan, 5000, np.nan])
     ceiling = np.array([np.inf, np.inf, 999, 200, np.nan, np.inf])
-    truth = fls_truth(visibility, ceiling, limit_m=1000)
+    truth = fls_truth(visibility, ceiling, ceiling, limit_m=1000)
     assert truth.dtype == np.int8
     assert truth.tolist() == [1, 0, 1, 1, -1, -1]
+
+
+def test_fls_truth_decides_a_ceiling_range_that_lies_on_one_side_of_the_limit():
+    visibility = np.full(4, 9999.0)
+    low = np.array([1219.0, 91.0, 91.0, 61.0])  # lowest base the ceiling can have
+    high = np.array([np.inf, np.inf, 2000.0, 244.0])  # highest
+    # above the limit either way; could be either side; could be either side; below it either way
+    assert fls_truth(visibility, low, high, limit_m=1000).tolist() == [0, -1, -1, 1]
+
+
+def test_old_observation_tables_take_the_ceiling_as_its_range(tmp_path):
+    data_dir = tmp_path / "stations"
+    data_dir.mkdir()
+    observation_frame([("EDDF", "metar", "2023-11-21T00:20")]).assign(ceiling_m=[np.nan]).to_csv(
+        data_dir / "observations_metar.csv", index=False
+    )
+    observation_frame([("10637", "synop", "2023-11-21T00:00")]).assign(
+        ceiling_m=[300.0], ceiling_low_m=[300.0], ceiling_high_m=[300.0]
+    ).to_csv(data_dir / "observations_synop.csv", index=False)
+
+    observations = read_observations(data_dir).set_index("station")
+
+    assert np.isnan(observations.loc["EDDF", ["ceiling_low_m", "ceiling_high_m"]].astype(float)).all()
+    assert observations.loc["10637", ["ceiling_low_m", "ceiling_high_m"]].tolist() == [300.0, 300.0]
 
 
 def test_fog_truth():
@@ -308,6 +332,21 @@ def test_station_cases_take_the_metar_columns_from_the_observations(tmp_path):
     assert cases["auto"].tolist() == [True, False, pd.NA]
     assert cases["ceiling_amount"].tolist() == ["", "", "BKN"]
     assert cases["shallow_fog"].tolist() == [False, True, pd.NA]
+
+
+def test_station_cases_take_the_truth_from_the_ceiling_range(tmp_path):
+    # CLEAR reports an unknown layer at 4000 ft (1219 m), so the ceiling is unknown but above the limit;
+    # COLD's unknown layer at 300 ft may or may not be its ceiling
+    observations = station_observations().assign(
+        ceiling_m=[np.inf, np.nan, np.nan],
+        ceiling_low_m=[np.inf, 1219.0, 91.0],
+        ceiling_high_m=[np.inf, np.inf, np.inf],
+    )
+
+    cases = cases_of(tmp_path, observations).loc[["FOG", "CLEAR", "COLD"]]
+
+    assert cases["truth_fls"].tolist() == [1, 0, -1]
+    assert np.isnan(cases.loc["CLEAR", "ceiling_m"])
 
 
 def test_elevation_diff_uses_the_dem_at_the_case_pixel(tmp_path):

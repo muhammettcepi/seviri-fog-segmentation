@@ -56,19 +56,38 @@ def ceiling_m(metar: str) -> float:
     A layer of unknown amount and height (`//////`) does not hide such a layer, wherever it stands; a layer
     of unknown amount with a known base (`///003`) below it does, since it may be the ceiling itself.
     Infinite when the body reports cloud but no such layer. NaN when the base is `///`, when a layer of
-    unknown amount may be the ceiling, or when the body has no cloud information.
+    unknown amount may be the ceiling, or when the body has no cloud information; `ceiling_range_m` then
+    still bounds it where it can.
     """
-    layer = _ceiling_layer(metar)
-    if _unknown_amount_below(metar, layer):
-        return math.nan
-    if layer is not None:
-        return _base_m(layer["height"])
+    low, high = ceiling_range_m(metar)
+    return low if low == high else math.nan
 
+
+def ceiling_range_m(metar: str) -> tuple[float, float]:
+    """Lowest and highest base in m the ceiling can have; both equal `ceiling_m` when it is known.
+
+    A layer of unknown amount with a known base (`///003`) below the ceiling, or with no ceiling at all,
+    may be the ceiling itself: the ceiling then lies between that base and the known ceiling (infinite
+    without one). Both are NaN when nothing bounds the ceiling: a `///` base of the ceiling layer, a
+    `//////` layer and no ceiling layer, or no cloud information.
+    """
     body = main_body(metar)
-    if any(UNKNOWN_LAYER.fullmatch(token) for token in body):
-        return math.nan
-    has_cloud_information = any(token in NO_CLOUD_TOKENS or _layer(token) for token in body)
-    return math.inf if has_cloud_information else math.nan
+    layer = _ceiling_layer(metar)
+    unknown_bases = [
+        _base_m(match["height"]) for token in body if (match := UNKNOWN_AMOUNT_LAYER.fullmatch(token))
+    ]
+    if layer is not None:
+        high = _base_m(layer["height"])
+        if math.isnan(high):
+            return math.nan, math.nan
+    elif any(UNKNOWN_LAYER.fullmatch(token) for token in body):
+        return math.nan, math.nan
+    else:
+        has_cloud_information = bool(unknown_bases) or any(
+            token in NO_CLOUD_TOKENS or _layer(token) for token in body
+        )
+        high = math.inf if has_cloud_information else math.nan
+    return min([high, *unknown_bases]), high
 
 
 def ceiling_amount(metar: str) -> str:

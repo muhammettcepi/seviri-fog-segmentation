@@ -17,7 +17,14 @@ import numpy as np
 import pandas as pd
 
 from fogseg.config import scene_times
-from fogseg.metar import ceiling_amount, ceiling_m, has_shallow_fog, is_auto, prevailing_visibility_m
+from fogseg.metar import (
+    ceiling_amount,
+    ceiling_m,
+    ceiling_range_m,
+    has_shallow_fog,
+    is_auto,
+    prevailing_visibility_m,
+)
 from fogseg.synop import decode_synop
 from fogseg.validation import STATION_COLUMNS, night_of, select_stations
 
@@ -35,6 +42,8 @@ OBSERVATION_COLUMNS = [
     "auto",
     "ceiling_amount",
     "shallow_fog",
+    "ceiling_low_m",
+    "ceiling_high_m",
 ]
 NIGHT_START = dt.timedelta(hours=20)
 NIGHT_LENGTH = dt.timedelta(hours=10)
@@ -156,6 +165,8 @@ def observation_table(rows: list[tuple], skipped_lines: int) -> pd.DataFrame:
             "auto": "boolean",
             "ceiling_amount": str,
             "shallow_fog": "boolean",
+            "ceiling_low_m": float,
+            "ceiling_high_m": float,
         }
     )
     table.attrs["skipped_lines"] = skipped_lines
@@ -193,6 +204,7 @@ def parse_metar_csv(text: str) -> pd.DataFrame:
                 is_auto(metar),
                 ceiling_amount(metar),
                 has_shallow_fog(metar),
+                *ceiling_range_m(metar),
             )
         )
     return observation_table(rows, skipped_lines)
@@ -219,7 +231,10 @@ def parse_synop_text(text: str) -> pd.DataFrame:
             continue
         synop = decode_synop(message)
         if synop is not None:
-            rows.append(("synop", station, time_utc, synop.visibility_m, synop.ceiling_m, pd.NA, "", pd.NA))
+            ceiling = synop.ceiling_m
+            rows.append(
+                ("synop", station, time_utc, synop.visibility_m, ceiling, pd.NA, "", pd.NA, ceiling, ceiling)
+            )
     return observation_table(rows, skipped_lines)
 
 

@@ -17,8 +17,10 @@ from fogseg.era5 import (
     download_months,
     era5_area,
     has_cds_credentials,
+    missing_from_file,
     month_requests,
     regrid,
+    request_hours,
 )
 
 AREA = [55.5, 1.5, 42.5, 20.5]
@@ -150,11 +152,48 @@ def test_download_months_writes_the_files_through_part_files(tmp_path):
     assert [file.name for file in (tmp_path / "raw").iterdir()] == ["era5_2023-11.nc"]
 
 
-def test_download_months_skips_existing_files(tmp_path):
-    (tmp_path / "era5_2023-11.nc").write_text("done")
+def test_download_months_skips_a_file_that_holds_the_request(tmp_path):
+    write_era5_file(tmp_path / "era5_2023-11.nc", ["2023-11-20T21:00", "2023-11-21T03:00"])
+    _, request = month_requests(SCENES[1:2], AREA, ["2m_temperature", "snow_depth"])[0]
     calls = []
-    failed = download_months([("2023-11", {})], tmp_path, lambda request, path: calls.append(path))
+    failed = download_months([("2023-11", request)], tmp_path, lambda request, path: calls.append(path))
     assert failed == [] and calls == []
+
+
+@pytest.mark.parametrize(
+    ("scenes", "variables", "gap"),
+    [
+        # the request also wants 20 Nov 03:00 and 21 Nov 21:00
+        (SCENES[:2], ["2m_temperature"], "2 of 4 hours"),
+        (SCENES[1:2], ["2m_temperature", "total_precipitation"], "total_precipitation"),
+    ],
+)
+def test_download_months_downloads_again_when_the_file_lacks_part_of_the_request(
+    tmp_path, caplog, scenes, variables, gap
+):
+    write_era5_file(tmp_path / "era5_2023-11.nc", ["2023-11-20T21:00", "2023-11-21T03:00"])
+    _, request = month_requests(scenes, AREA, variables)[0]
+
+    def retrieve(request, path):
+        path.write_text("new")
+
+    with caplog.at_level(logging.INFO, logger="fogseg"):
+        assert download_months([("2023-11", request)], tmp_path, retrieve) == []
+    assert (tmp_path / "era5_2023-11.nc").read_text() == "new"
+    assert gap in caplog.text and "downloading again" in caplog.text
+
+
+def test_missing_from_file_names_an_unreadable_file(tmp_path):
+    (tmp_path / "era5_2023-11.nc").write_text("not netcdf")
+    assert missing_from_file(tmp_path / "era5_2023-11.nc", {})[0].startswith("an unreadable file")
+
+
+def test_request_hours_cross_the_days_with_the_times():
+    _, request = month_requests(SCENES[:2], AREA, ["2m_temperature"])[0]
+    assert request_hours(request) == {
+        np.datetime64(hour, "h")
+        for hour in ["2023-11-20T03", "2023-11-20T21", "2023-11-21T03", "2023-11-21T21"]
+    }
 
 
 def test_failed_month_is_reported_and_not_written(tmp_path, caplog):
@@ -219,23 +258,37 @@ def test_build_era5_store_reads_files_with_a_time_coordinate(tmp_path):
         assert store["t2m"].values.ravel() == pytest.approx([270.5])
 
 
-def test_scene_without_era5_file_is_nan(tmp_path):
+def test_scene_without_era5_file_is_nan(tmp_path, caplog):
     write_era5_file(tmp_path / "era5_2023-11.nc", ["2023-11-20T21:00", "2023-11-21T03:00"])
     out_path = tmp_path / "era5.zarr"
-    build_era5_store(SCENES, *make_grid([5.25, 5.75], [45.75, 45.25]), tmp_path, out_path)
+    with caplog.at_level(logging.WARNING, logger="fogseg"):
+        build_era5_store(SCENES, *make_grid([5.25, 5.75], [45.75, 45.25]), tmp_path, out_path)
     with xr.open_zarr(out_path, consolidated=False) as store:
         assert np.isfinite(store["t2m"].sel(time="2023-11-20T21:00")).all()
         assert np.isnan(store["t2m"].sel(time="2023-12-01T00:00")).all()
         assert np.isnan(store["sd"].sel(time="2023-12-01T00:00")).all()
+    assert "era5_2023-12.nc is missing" in caplog.text
 
 
-def test_scene_hour_missing_from_its_file_is_nan(tmp_path):
+def test_scene_hour_missing_from_its_file_is_nan_with_a_warning(tmp_path, caplog):
     write_era5_file(tmp_path / "era5_2023-11.nc", ["2023-11-20T21:00"])
     out_path = tmp_path / "era5.zarr"
-    build_era5_store(SCENES[:2], *make_grid([5.5], [45.5]), tmp_path, out_path)
+    with caplog.at_level(logging.WARNING, logger="fogseg"):
+        build_era5_store(SCENES[:2], *make_grid([5.5], [45.5]), tmp_path, out_path)
     with xr.open_zarr(out_path, consolidated=False) as store:
         assert np.isfinite(store["t2m"].isel(time=0)).all()
         assert np.isnan(store["t2m"].isel(time=1)).all()
+    assert "lacks 1 of the 2 scene hours, the first 2023-11-21T03" in caplog.text
+
+
+def test_pixels_outside_the_area_of_the_file_are_nan_with_a_warning(tmp_path, caplog):
+    write_era5_file(tmp_path / "era5_2023-11.nc", ["2023-11-20T21:00"])
+    out_path = tmp_path / "era5.zarr"
+    with caplog.at_level(logging.WARNING, logger="fogseg"):
+        build_era5_store(SCENES[:1], *make_grid([5.5, 7.0], [45.5]), tmp_path, out_path)
+    with xr.open_zarr(out_path, consolidated=False) as store:
+        assert np.isnan(store["t2m"].values).tolist() == [[[False, True]]]
+    assert "50.0 % of the pixels lie outside the area" in caplog.text
 
 
 def test_build_era5_store_replaces_an_existing_store(tmp_path):
@@ -285,7 +338,9 @@ class FakeClient:
         FakeClient.requests.append(request)
         if request["month"][0] in FakeClient.failing_months:
             raise RuntimeError("queue full")
-        write_era5_file(Path(target), ["2023-11-20T21:00", "2023-11-21T03:00"])
+        # Like the CDS, every requested day at every requested time
+        hours = sorted(np.datetime_as_string(hour, unit="m") for hour in request_hours(request))
+        write_era5_file(Path(target), hours)
 
 
 @pytest.fixture
