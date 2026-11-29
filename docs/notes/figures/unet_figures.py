@@ -140,7 +140,7 @@ def main() -> None:
         "teacher": xr.open_zarr(label_store_path(labels_dir, "teacher"), consolidated=False),
         "U-Net": xr.open_zarr(cfg["unet"]["predictions_path"], consolidated=False),
     }
-    _, held_out = experiment_cases(cfg, SEASON)
+    _, held_out = experiment_cases(cfg, SEASON, with_held_out=True)
 
     print(learning_curves(cfg, record))
     print(band_check(stores, held_out, n_folds).to_string(index=False))

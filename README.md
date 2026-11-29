@@ -107,20 +107,21 @@ A small U-Net (depth 4, 16 channels at the top, 1.97 M weights) maps one night s
 channels per pixel are the 8 IR brightness temperatures, three differences, terrain height, solar zenith angle and a
 trusted flag. It trains on the teacher labels of the 248 scenes in night folds 1–4 of 2023-24. Four losses were
 cross-validated over those folds. The winner adds the raw station truth of the training stations to the soft teacher
-target. Every run is tracked with MLflow. **First round** (trained on the first teacher labels, without ERA5, on
-the first split; to be rerun on the current labels). Held-out cases, full count:
+target. Every run is tracked with MLflow; training takes about 30 minutes on an RTX 5060 Laptop GPU. Held-out cases,
+full count:
 
 | Labels | POD | FAR | CSI |
 |---|---|---|---|
-| rule, fixed 4.0 K | 0.433 | 0.255 | 0.377 |
-| teacher store | 0.769 | 0.266 | 0.601 |
-| **U-Net** | **0.865** | **0.266** | **0.658** |
-| U-Net, both night and station unseen | 0.909 | 0.277 | 0.674 |
+| rule (kept phase B rule) | 0.500 | 0.271 | 0.422 |
+| teacher store | 0.873 | 0.293 | 0.641 |
+| **U-Net** | **0.837** | **0.267** | **0.641** |
+| U-Net, both night and station unseen | 0.873 | 0.307 | 0.630 |
 
-Most of the lead over the teacher store is the teacher's ignore band, which the full count scores as a miss. Decided at
-every pixel, the teacher reaches 0.845 at FAR 0.302, so the U-Net is ahead by a little POD and less FAR. These
-held-out cases have now been looked at four times. The test season 2024-25 is still closed and is the clean test.
-Protocol, cross-validation, maps and caveats are in [`docs/notes/unet.md`](docs/notes/unet.md).
+From the image alone, without ERA5 or station data at inference, the U-Net keeps almost all of the teacher's gain over
+the rule (+0.34 POD at a FAR that is not higher) and trades 0.036 POD against the teacher for 0.026 less FAR. The
+held-out cases are spent for choosing; every opening is listed in `stations/held_out_openings.csv`. The test season
+2024-25 is still closed and is the clean test. Protocol, cross-validation, maps and caveats are in
+[`docs/notes/unet.md`](docs/notes/unet.md).
 
 ## How the parts fit together
 
@@ -251,7 +252,7 @@ fogseg label --mode teacher           # labels_teacher.zarr, the U-Net's trainin
 fogseg tune                           # tuning grids on the selection cases of the training season
 
 # the U-Net needs torch and mlflow: pip install -e ".[model]" (with CUDA, install torch from pytorch.org first)
-fogseg train                          # 4 settings x 4 night folds, then the winner on all of them (~2 h on a GTX 1050 Ti)
+fogseg train                          # 4 settings x 4 night folds, then the winner on all of them (~30 min on an RTX 5060 Laptop GPU)
 fogseg predict                        # predictions_unet.zarr for the training season; the test season needs --final
 fogseg evaluate                       # the U-Net, the teacher and the rule on the held-out cases, once
 mlflow ui --backend-store-uri sqlite:////mnt/d/fogseg-data/mlflow/mlflow.db   # the runs, losses and files
