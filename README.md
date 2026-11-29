@@ -275,9 +275,11 @@ them for your machine. Satellite data is never committed to this repository.
 | `processed/labels_teacher.zarr` | `processed/labels_teacher.zarr` | 36 MB, 487 files |
 | `processed/dem_ceu.zarr` | `processed/dem_ceu.zarr` | 1.5 MB, 17 files |
 | `stations/cases_fixed_2023-24.csv` | `stations/cases_fixed_2023-24.csv` | 41 MB |
+| `stations/cases_fixed_2023-24.json` | `stations/cases_fixed_2023-24.json` | 1 KB, its input record |
 | `stations/splits_2023-24.csv` | `stations/splits_2023-24.csv` | 1.4 KB |
+| `stations/splits_2023-24.json` | `stations/splits_2023-24.json` | 1 KB, the split's parameters |
 
-Copy these five and nothing else from `stations`. The `cases_*_2024-25.csv` tables belong to the closed test season,
+Copy these seven and nothing else from `stations`. The `cases_*_2024-25.csv` tables belong to the closed test season,
 and `fogseg train` refuses a folder with `unet_held_out.*`; the notebook stops if the Drive folder holds anything else.
 The two stores hold the imagery and labels of both seasons, because `fogseg train` checks them scene by scene, but it
 reads only the scenes of 2023-24.
@@ -289,7 +291,7 @@ $drive = "G:\My Drive\fogseg"
 foreach ($store in "seviri_ceu.zarr", "labels_teacher.zarr", "dem_ceu.zarr") {
     robocopy "D:\fogseg-data\processed\$store" "$drive\processed\$store" /E
 }
-robocopy D:\fogseg-data\stations "$drive\stations" cases_fixed_2023-24.csv splits_2023-24.csv
+robocopy D:\fogseg-data\stations "$drive\stations" cases_fixed_2023-24.csv cases_fixed_2023-24.json splits_2023-24.csv splits_2023-24.json
 ```
 
 Wait until Drive for desktop reports the upload as finished before starting the notebook. Without Drive for desktop,
