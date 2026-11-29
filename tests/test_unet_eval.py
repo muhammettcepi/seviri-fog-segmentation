@@ -16,6 +16,8 @@ mlflow = pytest.importorskip("mlflow")
 
 from fogseg.cli import cmd_evaluate, cmd_predict, cmd_train
 from fogseg.experiment import SCORE_COLUMNS, held_out_parts
+from fogseg.label_store import label_store_path
+from fogseg.provenance import input_record, write_record
 from fogseg.unet_eval import case_grid, comparison, held_out_table, labels_at_cases
 
 START = np.datetime64("2023-11-20")
@@ -95,15 +97,46 @@ def test_comparison_reports_the_gain_and_both_fars():
     assert result["far_candidate"] == 0.0 and np.isnan(result["far_reference"])
 
 
+RULE_STORE_ATTRS = {"mode": "fixed", "created": "2026-11-29T00:00:00+00:00"}
+
+
 def prepare(tmp_path: Path, mlflow_uri: str) -> dict:
-    """The tiny config with a case table carrying the rule's label, trained and predicted."""
+    """The tiny config with case tables carrying the rule's label, trained and predicted.
+
+    The held-out case table is recorded as made from a fixed rule store with `RULE_STORE_ATTRS`.
+    """
     cfg = unet_config(tmp_path, mlflow_uri)
-    cases_path = tmp_path / "stations" / "cases_fixed_2023-24.csv"
-    cases = pd.read_csv(cases_path)
-    cases.assign(label=np.arange(len(cases)) % 2).to_csv(cases_path, index=False)
+    stations = tmp_path / "stations"
+    for name in ("cases_fixed_2023-24.csv", "cases_fixed_2023-24_with_held_out.csv"):
+        cases = pd.read_csv(stations / name)
+        cases.assign(label=np.arange(len(cases)) % 2).to_csv(stations / name, index=False)
+    xr.Dataset(attrs=RULE_STORE_ATTRS).to_zarr(
+        label_store_path(Path(cfg["labels"]["output_dir"]), "fixed"),
+        mode="w",
+        zarr_format=3,
+        consolidated=False,
+    )
+    write_record(stations / "cases_fixed_2023-24_with_held_out.csv", input_record(RULE_STORE_ATTRS, None, []))
     cmd_train(train_args(cfg))
     cmd_predict(predict_args(cfg))
     return cfg
+
+
+def test_evaluate_refuses_a_held_out_table_of_another_rule_store(tmp_path, mlflow_uri):
+    cfg = prepare(tmp_path, mlflow_uri)
+    held = tmp_path / "stations" / "cases_fixed_2023-24_with_held_out.csv"
+    write_record(held, input_record({**RULE_STORE_ATTRS, "created": "earlier"}, None, []))
+
+    with pytest.raises(ValueError, match="--open-held-out"):
+        cmd_evaluate(evaluate_args(cfg))
+    assert not (tmp_path / "stations" / "unet_held_out.csv").exists()
+
+
+def test_evaluate_logs_its_opening(tmp_path, mlflow_uri):
+    cfg = prepare(tmp_path, mlflow_uri)
+    cmd_evaluate(evaluate_args(cfg))
+    openings = pd.read_csv(tmp_path / "stations" / "held_out_openings.csv")
+    assert openings["command"].tolist() == ["evaluate"]
 
 
 def evaluate_args(cfg: dict, season: str | None = None) -> argparse.Namespace:

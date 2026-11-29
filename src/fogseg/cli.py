@@ -868,7 +868,7 @@ def read_fit_data(cfg: dict, season: str, selection, settings: list, store_path:
     from fogseg.features import read_static
     from fogseg.label_store import check_labels_match
     from fogseg.labels import LabelParams
-    from fogseg.splits import read_splits, splits_path
+    from fogseg.splits import read_splits, split_parameters, splits_path
     from fogseg.unet_cv import FitData
     from fogseg.unet_data import (
         fit_normalization,
@@ -879,7 +879,7 @@ def read_fit_data(cfg: dict, season: str, selection, settings: list, store_path:
         scene_night_folds,
         tune_season_scenes,
     )
-    from fogseg.validation import season_start
+    from fogseg.validation import season_days, season_start
 
     stations_cfg = cfg["stations"]
     target_names = sorted({options["target"] for _, options in settings})
@@ -897,7 +897,10 @@ def read_fit_data(cfg: dict, season: str, selection, settings: list, store_path:
         tuning = tune_season_scenes(times, cfg)
         folds = scene_night_folds(
             times[tuning],
-            read_splits(splits_path(Path(stations_cfg["data_dir"]), season)),
+            read_splits(
+                splits_path(Path(stations_cfg["data_dir"]), season),
+                split_parameters(stations_cfg, season, *season_days(cfg, season)),
+            ),
             season_start(cfg, season),
             stations_cfg["night_block_days"],
         )
@@ -1074,8 +1077,11 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
     import pandas as pd
     import xarray as xr
 
-    from fogseg.experiment import check_split, experiment_cases
+    from fogseg.experiment import RULE_MODE, check_split, experiment_cases
     from fogseg.label_store import check_labels_match, label_store_path
+    from fogseg.provenance import append_opening, file_digest, input_record
+    from fogseg.provenance import record_path as record_path_of
+    from fogseg.splits import splits_path
     from fogseg.teacher import file_sha256
     from fogseg.tracking import MlflowTracker
     from fogseg.unet_eval import (
@@ -1119,11 +1125,25 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
         if record["inputs"].get(key) != current[key]:
             raise ValueError(f"{path} is not the one the U-Net was trained on; run `fogseg train` again")
 
-    selection, held_out = experiment_cases(cfg, season)
+    # The rule's labels come from the held-out case table, so it must be the one of the current fixed store
+    selection, held_out = experiment_cases(cfg, season, with_held_out=True)
     n_folds = stations_cfg["n_folds"]
     check_split(selection, held_out, n_folds)
     if "label" not in held_out:
         raise ValueError("The case table has no rule label; run `fogseg validate` again")
+    held_out_table_path = data_dir / f"cases_{RULE_MODE}_{season}_with_held_out.csv"
+    with xr.open_zarr(
+        label_store_path(Path(cfg["labels"]["output_dir"]), RULE_MODE), consolidated=False
+    ) as rule:
+        rule_store = input_record(dict(rule.attrs), None, [])["label_store"]
+    recorded_rule = json.loads(record_path_of(held_out_table_path).read_text(encoding="utf-8"))["inputs"][
+        "label_store"
+    ]
+    if recorded_rule != rule_store:
+        raise ValueError(
+            f"{held_out_table_path} was made from another fixed label store; run "
+            f"`fogseg validate --season {season} --labels {RULE_MODE} --open-held-out` again"
+        )
 
     model_sha256 = file_sha256(model_path)
     with (
@@ -1146,6 +1166,7 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
             "teacher": labels_at_cases(teacher, held_out),
             "unet": labels_at_cases(predictions, held_out),
         }
+        teacher_created = teacher.attrs.get("created", "unknown")
 
     table = held_out_table(held_out, sources, n_folds)
     start = season_start(cfg, season)
@@ -1153,6 +1174,17 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
         f"unet_vs_{reference}": comparison(held_out, sources, "unet", reference, stations_cfg, start)
         for reference in ("teacher", "rule")
     }
+    # The held-out cases have now been scored: on record even if writing the result fails below
+    n_openings = append_opening(
+        data_dir / HELD_OUT_LOG,
+        command="evaluate",
+        season=season,
+        mode=labels_cfg["mode"],
+        label_store_created=str(teacher_created),
+        split=file_digest(splits_path(data_dir, season)),
+        held_out_cases=len(held_out),
+    )
+    log.warning("Opened the held-out cases for the U-Net: opening %d listed in %s", n_openings, HELD_OUT_LOG)
     phase_c_path = data_dir / "teacher_held_out.csv"
     if phase_c_path.exists():
         for name in differing_sources(table, pd.read_csv(phase_c_path)):
