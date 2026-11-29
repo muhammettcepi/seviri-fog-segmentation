@@ -145,6 +145,36 @@ def test_grid_statistics_ignore_samples_outside_the_grid():
     assert mean.max() == 100.0
 
 
+def edge_grid() -> tuple[np.ndarray, np.ndarray]:
+    """3 x 3 pixels, 0.5 degree apart, centred on 6 deg E, 46 deg N; footprints reach 0.25 degree beyond the edge."""
+    return np.meshgrid([5.5, 6.0, 6.5], [46.5, 46.0, 45.5])
+
+
+def test_an_edge_pixel_drops_samples_beyond_its_footprint():
+    lon, lat = edge_grid()
+    # East of the east edge pixel (6.5 E): 6.6 E lies inside its footprint, 6.85 E beyond it
+    mean, _ = grid_statistics(
+        np.array([6.6, 6.85]), np.array([46.0, 46.0]), np.array([100.0, 900.0]), lon, lat
+    )
+    assert mean[1, 2] == 100.0
+
+
+def test_a_corner_pixel_drops_samples_beyond_either_edge():
+    lon, lat = edge_grid()
+    # North-west corner (5.5 E, 46.5 N): inside, beyond the west edge, beyond the north edge
+    mean, _ = grid_statistics(
+        np.array([5.4, 5.2, 5.4]), np.array([46.6, 46.6, 46.8]), np.array([100.0, 900.0, 900.0]), lon, lat
+    )
+    assert mean[0, 0] == 100.0
+
+
+def test_inner_pixels_keep_every_sample_nearest_to_them():
+    lon, lat = edge_grid()
+    # Near the corner shared with three neighbours, but nearest to the centre pixel
+    mean, _ = grid_statistics(np.array([6.24]), np.array([46.24]), np.array([300.0]), lon, lat)
+    assert mean[1, 1] == 300.0
+
+
 def test_build_dem_store_aligns_with_the_grid(tmp_path, tile_file):
     grid = make_grid([5.25, 5.75], [45.75, 45.25])
     out_path = tmp_path / "dem.zarr"

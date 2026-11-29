@@ -121,10 +121,12 @@ def test_ceiling_amount_is_empty_without_a_known_ceiling_layer(layers):
     assert ceiling_amount(f"EDDF 010050Z 22005KT 9999 {layers} 05/02 Q1020") == ""
 
 
-def test_ceiling_amount_keeps_the_amount_of_a_layer_with_unknown_base():
-    metar = "EDDF 010050Z 22005KT 9999 BKN/// 05/02 Q1020"
+@pytest.mark.parametrize("layer", ["BKN///", "VV///"])
+def test_ceiling_amount_is_empty_when_the_ceiling_base_is_unknown(layer):
+    # The diagnosis and the score table then agree: neither counts it as a known ceiling
+    metar = f"EDDF 010050Z 22005KT 9999 {layer} 05/02 Q1020"
     assert math.isnan(ceiling_m(metar))
-    assert ceiling_amount(metar) == "BKN"
+    assert ceiling_amount(metar) == ""
 
 
 def test_ceiling_amount_agrees_with_ceiling_m():

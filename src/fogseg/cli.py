@@ -192,7 +192,8 @@ def cmd_era5(args: argparse.Namespace) -> None:
             len(requests),
             failed,
         )
-        return
+        # A non-zero exit, so `fogseg era5 && fogseg diagnose` stops here instead of running without ERA5
+        raise SystemExit(1)
     build_era5_store(times, lon, lat, y, x, raw_dir, out_path)
     log.info("Wrote ERA5 to %s in %.0f s", out_path, time.time() - started)
 

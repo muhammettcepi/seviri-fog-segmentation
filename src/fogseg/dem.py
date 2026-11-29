@@ -92,6 +92,31 @@ def tile_samples(path: Path, factor: int = BLOCK_FACTOR) -> tuple[np.ndarray, np
     return lon.ravel(), lat.ravel(), blocks.mean(axis=(1, 3)).ravel()
 
 
+def pixel_steps(centres: np.ndarray, shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+    """Per pixel, the step to the next pixel along x and along y, as (n, 3) unit-sphere vectors.
+
+    A step is zero along an axis of a single pixel, where the grid gives no spacing.
+    """
+    grid = centres.reshape(*shape, 3)
+    step_x = np.gradient(grid, axis=1) if shape[1] > 1 else np.zeros_like(grid)
+    step_y = np.gradient(grid, axis=0) if shape[0] > 1 else np.zeros_like(grid)
+    return step_x.reshape(-1, 3), step_y.reshape(-1, 3)
+
+
+def in_footprint(offset: np.ndarray, step_x: np.ndarray, step_y: np.ndarray) -> np.ndarray:
+    """Whether each offset from a pixel centre lies within half a step of it along x and along y.
+
+    The offset is written in the two steps of its pixel; an axis without a step is not checked.
+    """
+    xx, xy, yy = (np.sum(a * b, axis=1) for a, b in ((step_x, step_x), (step_x, step_y), (step_y, step_y)))
+    rx, ry = np.sum(step_x * offset, axis=1), np.sum(step_y * offset, axis=1)
+    det = xx * yy - xy**2
+    with np.errstate(divide="ignore", invalid="ignore"):
+        fx = np.where(xx == 0, 0.0, np.where(yy == 0, rx / xx, (yy * rx - xy * ry) / det))
+        fy = np.where(yy == 0, 0.0, np.where(xx == 0, ry / yy, (xx * ry - xy * rx) / det))
+    return (np.abs(fx) <= 0.5) & (np.abs(fy) <= 0.5)
+
+
 def grid_statistics(
     sample_lon: np.ndarray,
     sample_lat: np.ndarray,
@@ -101,14 +126,26 @@ def grid_statistics(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Mean and standard deviation of the samples nearest to each grid pixel; 0 and 0 where there are none.
 
-    Samples farther from every pixel than the pixel spacing lie outside the grid and are dropped.
+    A sample whose nearest pixel is on the edge of the grid counts only if it lies within that pixel, half a step
+    from its centre along x and along y; beyond, it lies outside the grid and is dropped, so the edge pixels do
+    not average in terrain from outside. Inside the grid every sample goes to its nearest pixel.
     """
-    pixels = cKDTree(unit_vector(np.ravel(lon), np.ravel(lat)))
-    spacing = pixels.query(pixels.data, k=2)[0][:, 1].max()
-    _, nearest = pixels.query(
-        unit_vector(np.ravel(sample_lon), np.ravel(sample_lat)), distance_upper_bound=spacing
-    )
+    shape = np.shape(lon) if np.ndim(lon) == 2 else (1, np.size(lon))
+    centres = unit_vector(np.ravel(lon), np.ravel(lat))
+    pixels = cKDTree(centres)
+    spacing = pixels.query(pixels.data, k=2)[0][:, 1].max() if pixels.n > 1 else np.inf
+    samples = unit_vector(np.ravel(sample_lon), np.ravel(sample_lat))
+    _, nearest = pixels.query(samples, distance_upper_bound=spacing)
     inside = nearest < pixels.n
+
+    edge = np.zeros(shape, dtype=bool)
+    edge[[0, -1], :] = True
+    edge[:, [0, -1]] = True
+    at_edge = inside.copy()
+    at_edge[inside] = edge.ravel()[nearest[inside]]
+    step_x, step_y = pixel_steps(centres, shape)
+    pixel = nearest[at_edge]
+    inside[at_edge] = in_footprint(samples[at_edge] - centres[pixel], step_x[pixel], step_y[pixel])
     nearest, elevation = nearest[inside], np.asarray(sample_elevation, dtype="float64")[inside]
 
     count = np.bincount(nearest, minlength=pixels.n)

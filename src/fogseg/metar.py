@@ -93,10 +93,11 @@ def ceiling_range_m(metar: str) -> tuple[float, float]:
 def ceiling_amount(metar: str) -> str:
     """Amount (`BKN`, `OVC` or `VV`) of the layer `ceiling_m` takes its base from; empty when there is none.
 
-    Also empty when a layer of unknown amount below it may be the ceiling instead.
+    Also empty when the base of that layer is unknown (`BKN///`, `VV///`), since `ceiling_m` is then unknown too,
+    and when a layer of unknown amount below it may be the ceiling instead.
     """
     layer = _ceiling_layer(metar)
-    if layer is None or _unknown_amount_below(metar, layer):
+    if layer is None or layer["height"] == "///" or _unknown_amount_below(metar, layer):
         return ""
     return layer["amount"]
 

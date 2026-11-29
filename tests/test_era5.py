@@ -401,8 +401,9 @@ def test_cmd_era5_builds_no_store_while_a_month_is_missing(tmp_path, cds_environ
     args = argparse.Namespace(config=str(write_config(tmp_path, tmp_path / "seviri.zarr")), overwrite=False)
 
     FakeClient.failing_months = {"12"}
-    with caplog.at_level(logging.WARNING, logger="fogseg"):
+    with caplog.at_level(logging.WARNING, logger="fogseg"), pytest.raises(SystemExit) as stopped:
         cmd_era5(args)
+    assert stopped.value.code == 1
     assert not (tmp_path / "era5.zarr").exists()
     assert "2023-12" in caplog.text
     assert "fogseg era5" in caplog.text
