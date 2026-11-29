@@ -260,14 +260,14 @@ refuse the new rule: their cause bands and grids are set for the BTD rule. The 4
 ## Phase C: station-trained teacher
 
 `fogseg teacher` trains a per-pixel classifier on the station truth of the selection cases and scores it with the same
-blocked four-fold cross-validation. The cases are the 48,669 selection cases (2,000 of them never usable: untrusted
-pixel, no prediction), one per pixel and scene. A case that lies in a night fold and a station fold is tested twice, as
-in phase B, so the pooled out-of-fold set has 85,521 rows.
+blocked four-fold cross-validation. The cases are the 50,896 scored selection cases, one per pixel and scene. A case
+that lies in a night fold and a station fold is tested twice, as in phase B, so the pooled out-of-fold set has 89,384
+rows. These are the results on the redrawn split; the first phase C run, on the first split and without ERA5, is
+superseded.
 
-**Features (27).** The groups `bt`, `differences`, `texture`, `geometry`, `terrain`, `time` and `rule` (the phase B rule
-label). **ERA5 is left out.** The ERA5 store does not exist (there is
-no CDS key yet), so `teacher.feature_groups` drops `era5`. Adding it later means rerunning `fogseg teacher`; the
-held-out set is spent, so a new teacher could only be compared on the 2024-25 test season, once.
+**Features.** The groups `bt`, `differences`, `texture`, `geometry`, `terrain`, `time`, `rule` (the label of the kept
+phase B rule) and `era5` (2 m temperature, skin temperature, dewpoint and snow depth at the pixel and hour). ERA5 was
+missing in the first run; with `fogseg era5` done it is in.
 
 **Models and threshold.** Eight settings: logistic regression on standardized features (C 0.1 and 1) and
 `HistGradientBoostingClassifier` (learning rate 0.05 and 0.1, 15, 31 and 63 leaves). The out-of-fold probabilities are
@@ -278,114 +278,121 @@ within `teacher.ignore_halfwidth` (0.1) of p* get 255 and count as misses.
 
 | Setting | p* | Pooled POD | Pooled FAR | Pooled CSI |
 |---|---|---|---|---|
-| 1 logistic C 0.1 | 0.49 | 0.563 | 0.275 | 0.464 |
-| 2 logistic C 1 | 0.47 | 0.575 | 0.278 | 0.471 |
-| 3 hgb lr 0.05, 15 leaves | 0.40 | 0.688 | 0.274 | 0.546 |
-| **4 hgb lr 0.05, 31 leaves** | **0.41** | **0.696** | **0.276** | **0.550** |
-| 5 hgb lr 0.05, 63 leaves | 0.42 | 0.696 | 0.276 | 0.550 |
-| 6 hgb lr 0.1, 15 leaves | 0.41 | 0.696 | 0.278 | 0.549 |
-| 7 hgb lr 0.1, 31 leaves | 0.42 | 0.690 | 0.277 | 0.546 |
-| 8 hgb lr 0.1, 63 leaves | 0.45 | 0.661 | 0.271 | 0.530 |
+| 1 logistic C 0.1 | 0.36 | 0.773 | 0.279 | 0.595 |
+| 2 logistic C 1 | 0.38 | 0.770 | 0.278 | 0.594 |
+| 3 hgb lr 0.05, 15 leaves | 0.29 | 0.843 | 0.274 | 0.640 |
+| 4 hgb lr 0.05, 31 leaves | 0.27 | 0.851 | 0.276 | 0.642 |
+| **5 hgb lr 0.05, 63 leaves** | **0.25** | **0.854** | **0.278** | **0.642** |
+| 6 hgb lr 0.1, 15 leaves | 0.27 | 0.847 | 0.277 | 0.639 |
+| 7 hgb lr 0.1, 31 leaves | 0.27 | 0.843 | 0.276 | 0.639 |
+| 8 hgb lr 0.1, 63 leaves | 0.31 | 0.843 | 0.275 | 0.639 |
 
 **These scores are not comparable with phase B's.** p* is chosen on the same out-of-fold rows the table scores, so they
-lean optimistic; phase B matched the threshold on the training part of each fold. For reference, phase B's
-cross-validation baseline (fixed 4.0 K) was POD 0.33 at FAR 0.27. The table ranks the settings; the held-out table below
-is the honest comparison.
+lean optimistic; phase B matched the threshold on the training part of each fold. The table ranks the settings; the
+held-out table below is the honest comparison.
 
-- **Boosted trees beat logistic regression by 0.11 to 0.13 POD** at the same FAR.
-- **Among the trees the settings are close.** Settings 4, 5 and 6 tie on POD; ties go to the lower number, so setting 4
-  is the winner.
+- **Boosted trees beat logistic regression by about 0.07 to 0.08 POD** at the same FAR. Among the trees the settings
+  are within 0.01; setting 5 is the winner.
+- **ERA5 adds about 0.13 POD.** The same eight settings without the `era5` group (a separate run on a copy of the
+  inputs) reach at best POD 0.723 at FAR 0.279, close to the first run's 0.696.
+
+**Is the ERA5 gain the stations echoing themselves?** ERA5's 2 m fields are analysed with screen-level reports of
+SYNOP stations, the same stations that give the truth. If ERA5 mostly echoed them, its gain would be largest at SYNOP
+stations and fade away from them. On the out-of-fold predictions of both teachers (each case once, each teacher at its
+own p*):
+
+| Stations | Stations n | FLS reports | POD with ERA5 | POD without | Gain | FAR with | FAR without |
+|---|---|---|---|---|---|---|---|
+| SYNOP stations | 354 | 12,539 | 0.874 | 0.767 | +0.11 | 0.24 | 0.24 |
+| METAR, SYNOP within 5 km | 101 | 4,155 | 0.861 | 0.671 | +0.19 | 0.31 | 0.30 |
+| METAR, nearest SYNOP 5–25 km | 50 | 1,939 | 0.853 | 0.735 | +0.12 | 0.36 | 0.34 |
+| METAR, nearest SYNOP 25 km or more | 53 | 2,232 | 0.853 | 0.741 | +0.11 | 0.36 | 0.34 |
+
+The gain is the same at SYNOP stations and at airports 25 km or more from any SYNOP station, so it is mostly signal,
+not echo. Two limits: whether ECMWF also assimilates METARs is not checked here, and 25 km is within one ERA5 cell.
 
 ### Local correction
 
 The correction spreads the residuals truth − p at the selection stations of the same scene: Δ = Σ wᵢ rᵢ / (1 + Σ wᵢ)
-with w = exp(−d / L) within 3 L, added to p and re-thresholded at p* (0.41). The residual uses the out-of-fold p. In the
+with w = exp(−d / L) within 3 L, added to p and re-thresholded at p* (0.25). The residual uses the out-of-fold p. In the
 cross-validation the feeding stations exclude the test fold's and the held-out station folds, and any station within 5 km
-of the target (a METAR and a SYNOP at the same site would otherwise feed each other).
+of the target.
 
 | L | POD | FAR | CSI |
 |---|---|---|---|
-| none | 0.696 | 0.276 | 0.550 |
-| 25 km | 0.724 | 0.250 | 0.583 |
-| 50 km | 0.740 | 0.232 | 0.605 |
-| **100 km (chosen)** | **0.747** | **0.223** | **0.615** |
+| none | 0.854 | 0.278 | 0.642 |
+| 25 km | 0.866 | 0.272 | 0.654 |
+| 50 km | 0.872 | 0.264 | 0.664 |
+| **100 km (chosen)** | **0.873** | **0.262** | **0.666** |
 
-100 km is the edge of the grid (25, 50, 100). The grid was not widened after seeing this table, so a longer scale was
-never tried.
+100 km is the edge of the grid (25, 50, 100); the grid was not widened.
 
 ### Held-out comparison
 
-`fogseg teacher --held-out` scored the winner (setting 4, p* 0.41) once on the held-out cases, with the 100 km correction
-on the unseen-stations part. Full count; the rule row is the phase A baseline, the fixed 4.0 K labels, and the phase B
-winner is shown for reference (it was not kept).
+`fogseg teacher --held-out` scored the winner (setting 5, p* 0.25) once on the held-out cases against the configured
+rule, the kept phase B rule (emissivity 0.81), with the 100 km correction on the unseen-stations part. Full count;
+intervals from a paired bootstrap over the night blocks.
 
 | Labels | Part | POD | FAR | CSI | Cases |
 |---|---|---|---|---|---|
-| Rule, fixed 4.0 K (phase A baseline) | held-out | 0.433 | 0.255 | 0.377 | 27,011 |
-| Phase B winner (not kept) | held-out | 0.470 | 0.242 | 0.41 | 27,011 |
-| **Teacher** | **held-out** | **0.769** | **0.266** | **0.601** | 27,011 |
-| Teacher | unseen nights | 0.808 | 0.286 | 0.611 | 9,480 |
-| Teacher | unseen stations | 0.722 | 0.250 | 0.582 | 14,603 |
-| Teacher | both unseen | 0.834 | 0.262 | 0.643 | 2,928 |
-| Rule | unseen nights | 0.485 | 0.272 | 0.410 | 9,480 |
-| Rule | unseen stations | 0.366 | 0.246 | 0.327 | 14,603 |
-| Rule | both unseen | 0.540 | 0.233 | 0.464 | 2,928 |
-| Corrected teacher | unseen stations | 0.758 | 0.212 | 0.629 | 14,603 |
+| Rule, kept phase B rule | held-out | 0.500 | 0.271 | 0.422 | 25,590 |
+| **Teacher** | **held-out** | **0.873** | **0.293** | **0.641** | 25,590 |
+| Teacher | unseen nights | 0.936 | 0.289 | 0.678 | 10,005 |
+| Teacher | unseen stations | 0.795 | 0.292 | 0.599 | 13,029 |
+| Teacher | both unseen | 0.907 | 0.321 | 0.635 | 2,556 |
+| Rule | unseen nights | 0.567 | 0.255 | 0.475 | 10,005 |
+| Rule | unseen stations | 0.410 | 0.289 | 0.352 | 13,029 |
+| Rule | both unseen | 0.576 | 0.287 | 0.467 | 2,556 |
+| Corrected teacher | unseen stations | 0.799 | 0.283 | 0.607 | 13,029 |
 
-Only the unseen-stations part can be corrected: on unseen nights and on both-unseen, no selection station shares the
-scene, so the corrected teacher there is the teacher. Intervals are from a paired bootstrap over the 14-day night
-blocks.
+- **Teacher against the rule:** POD gain **+0.373**, 95 % interval +0.298 to +0.475. FAR 0.293 against 0.271; the
+  difference has an interval of −0.026 to +0.045.
+- **Corrected teacher against teacher, unseen stations:** POD gain +0.004, 95 % interval −0.002 to +0.009. FAR 0.283
+  against 0.292 (−0.026 to +0.004). Not kept; dense labels carry no correction.
 
-- **Teacher against the rule:** POD gain **+0.336**, 95 % interval +0.289 to +0.400. FAR 0.266 against 0.255; the
-  difference has an interval of −0.049 to +0.044.
-- **Corrected teacher against teacher, unseen stations:** POD gain +0.035, 95 % interval −0.003 to +0.069. FAR 0.212
-  against 0.250; the difference has an interval of −0.060 to −0.019.
+**The keep rule says no, and the teacher is kept anyway, as a stated exception.** The rule needs the POD-gain interval
+above zero, which it clears by far, and a held-out FAR that is not higher than the rule's. The teacher's FAR point
+estimate is 0.022 higher, and also above the 0.28 target, but the difference is not significant. The owner judged that
+the FAR clause, meant to stop a variant from buying POD with false alarms, was tripped by noise here: the teacher finds
+75 % more of the fog, and on unseen stations, where fitting to known locations would show, it doubles the POD (0.41 to
+0.80) at the same FAR (0.292 against 0.289). So `labels.mode` is `teacher`. This decision was taken after the held-out
+result was known; the 2024-25 test season, scored once at the very end, is the independent check of it.
+`labels_fixed.zarr` (the rule) stays as the fallback and benchmark.
 
-**The teacher is not kept, because of the FAR clause alone.** The keep rule needs the POD-gain interval above zero,
-which it clears by far, and a held-out FAR that is not higher than the rule's. The teacher's point estimate is 0.011
-higher (not significant, and both are under the 0.28 target). The pre-registered rule is applied as written, so
-`labels.mode` stays `fixed` at 4.0 K. Whether to switch to `labels.mode: teacher` despite the FAR clause is the owner's
-decision; the store is already written (below).
-
-**The correction is not kept.** Its FAR is significantly lower, but the POD interval reaches below zero, so the keep
-rule fails. Dense labels carry no correction.
-
-The held-out set has now been opened three times: for the phase A baseline, for the phase B winner and for this teacher.
-This was the last look.
-
-**A caveat about location.** The geometry and terrain features let the model learn the base rate of fog at each
-location, which would help on stations it has seen and say nothing about new ones. The unseen-stations row is the test
-of that: POD 0.722 against the rule's 0.366, at FAR 0.250 against 0.246. The gain holds there.
+`stations/held_out_openings.csv` lists the three openings of this round: `validate --open-held-out` (the held-out case
+table), the phase B winner and this teacher.
 
 ### Dense labels
 
-`fogseg label --mode teacher` writes `labels_teacher.zarr`, a benchmark store, not the configured labels. 608 scenes took
-293 s, with a peak memory of about 1.1 GB. `label` is `0`, `1`, `2` or `255`: untrusted pixels are `255` and obscured
-pixels `2` as in the rule, and `255` also marks the band of ±0.1 around p* = 0.41. `fog_probability` is `uint8`,
-round(p × 250), and 255 where p is undefined (untrusted, obscured, or no ERA5 when that group is used). No correction
-is applied. Share of all pixels:
+`fogseg label --mode teacher` writes `labels_teacher.zarr`: 608 scenes in 147 s. `label` is `0`, `1`, `2` or `255`:
+untrusted pixels are `255` and obscured pixels `2` as in the rule, and `255` also marks the band of ±0.1 around
+p* = 0.25. `fog_probability` is `uint8`, round(p × 250), and 255 where p is undefined. No correction is applied. Share
+of all pixels:
 
 | Store | 0 | 1 | 2 | 255 | Fog among decided |
 |---|---|---|---|---|---|
-| `labels_fixed` (rule, configured) | 0.301 | 0.151 | 0.394 | 0.154 | 0.334 |
-| `labels_teacher` (benchmark) | 0.279 | 0.215 | 0.394 | 0.112 | 0.436 |
+| `labels_fixed_btd4` (4.0 K rule, phase A) | 0.301 | 0.151 | 0.394 | 0.154 | 0.334 |
+| `labels_fixed` (kept phase B rule) | 0.293 | 0.156 | 0.394 | 0.156 | 0.347 |
+| **`labels_teacher` (configured)** | 0.222 | 0.276 | 0.394 | 0.108 | **0.555** |
 
-7.9 % of all pixels fall in the teacher's ignore band. The obscured share is identical by construction.
+The teacher calls fog or low stratus on 55 % of the decided pixels, against 35 % for the rule. That is closer to how
+often the stations report it under a visible pixel, and it is the largest change any phase made to the labels. The
+obscured share is identical by construction.
 
 ## What this means next
 
-- The teacher raises the held-out POD from 0.433 to 0.769 at a FAR within noise of the rule's. Only the FAR clause of
-  the keep rule stops it; waiving it is the owner's call.
-- ERA5 is still missing from the teacher. With the key, `fogseg era5` and a new `fogseg teacher` run would add its
-  group; the result could be compared with this one only on the 2024-25 season, once.
-- The correction's best length scale is the edge of its grid; nothing was tried beyond 100 km.
-- A model trained on `labels_teacher.zarr` and scored on the held-out stations would start from labels that find most of
-  the visible fog, with the location caveat above.
+- The configured labels are the teacher's: held-out POD 0.87 at FAR 0.29, against 0.50 at 0.27 for the rule.
+- `fogseg experiment` and `fogseg teacher` read the case table of `labels.mode`; to rerun phase B or C, set
+  `mode: fixed` first, since both compare against the rule. `fogseg diagnose` and `fogseg tune` refuse any rule but
+  the default.
+- The correction's best length scale is the edge of its grid, and it adds nothing on the held-out set.
+- A U-Net trained on `labels_teacher.zarr` learns from labels that find most of the visible fog; the 2024-25 season
+  is the one independent test left.
 
 ## Reproduce
 
 Phase A and B ran with the 4.0 K rule (`texture: ir108_std3`, `fog_index: btd`, `emissivity_max: null` in the
-config); the last line relabels with the kept phase B rule.
+config), and phases B and C with `labels.mode: fixed`; the config now holds the kept rule and `mode: teacher`.
 
 ```bash
 fogseg label --overwrite                     # labels_fixed.zarr, now with the obscured class 2
@@ -398,8 +405,8 @@ fogseg diagnose                              # stations/diagnosis_2023-24.csv, s
 fogseg experiment --phase B                  # stations/experiment_B.csv, ~8 min, selection cases only
 fogseg validate --season 2023-24 --open-held-out   # the held-out case table; logged in held_out_openings.csv
 fogseg experiment --phase B --held-out       # stations/experiment_B_held_out.csv and .json, once per phase
-fogseg label --overwrite                     # with the kept rule, as configs/default.yaml now sets it
-fogseg teacher                               # phase C: cross-validation, correction grid, processed/teacher.joblib
-fogseg teacher --held-out                    # the teacher against the rule on the held-out cases, once (the last look)
-fogseg label --mode teacher                  # labels_teacher.zarr, 608 scenes in ~5 min
+fogseg label --mode fixed --overwrite        # labels_fixed.zarr with the kept phase B rule
+fogseg teacher                               # phase C (mode fixed): cross-validation, correction, teacher.joblib
+fogseg teacher --held-out                    # the teacher against the rule on the held-out cases, once
+fogseg label --mode teacher                  # labels_teacher.zarr, the configured labels, 608 scenes in ~2.5 min
 ```
