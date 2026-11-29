@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 import yaml
-from helpers import TEST_PARAMS, label_scenes
+from helpers import TEST_PARAMS, label_scenes, save_splits
 
 from fogseg.build import variable_length_strings
 from fogseg.cli import cmd_experiment
@@ -39,7 +39,7 @@ from fogseg.experiment import (
 from fogseg.label_store import LABEL_CHANNELS
 from fogseg.labels import FOG, IGNORE, label_night, label_scene
 from fogseg.scores import paired_difference
-from fogseg.splits import held_out_part, splits_path
+from fogseg.splits import assign_folds, held_out_part, splits_path, station_cell
 from fogseg.validation import night_of, read_case_table
 
 SEASON_START = np.datetime64("2023-10-01")
@@ -490,11 +490,13 @@ START = np.datetime64("2023-11-20")
 
 
 def experiment_config(tmp_path: Path) -> dict:
-    """A tiny season on disk: dataset, case table and split file, the folds meeting in no selection case.
+    """A tiny season on disk: dataset, case tables and split file, the folds meeting in no selection case.
 
     Each night is a night block: nights 2023-11-20 and 2023-11-21 are in folds 1 and 2, night 2023-11-22 in
-    the held-out fold 5. The station cells c1_1 and c3_3 are in folds 3 and 4, so every training part of the
-    four folds has fog, false alarms and clear cases; the station cell c2_2 is in the held-out fold.
+    the held-out fold 5. The station cells of CELL_A and CELL_B are in folds 3 and 4, so every training part
+    of the four folds has fog, false alarms and clear cases; the cell of CELL_C is in the held-out fold.
+    As `fogseg validate` writes them, the case table holds the selection cases and the table
+    `*_with_held_out.csv` all cases.
     """
     data, _ = tiny_season(tmp_path, ir120=KMA_CLEAR_IR120, n_nights=3)
     scenes = data["time"].values
@@ -518,21 +520,30 @@ def experiment_config(tmp_path: Path) -> dict:
     )
     data_dir = tmp_path / "stations"
     data_dir.mkdir()
-    cases.to_csv(data_dir / "cases_fixed_2023-24.csv", index=False)
-    splits = pd.DataFrame(
-        {
-            "kind": ["night_block"] * 3 + ["station_cell"] * 3,
-            "key": ["2023-11-20", "2023-11-21", "2023-11-22", "c1_1", "c3_3", "c2_2"],
-            "fold": [1, 2, 5, 3, 4, 5],
-        }
-    )
-    splits.to_csv(splits_path(data_dir, "2023-24"), index=False)
 
     cfg = load_config("configs/default.yaml")
     cfg["data"] |= {"processed_path": str(tmp_path / "season.zarr"), "log_dir": str(tmp_path / "logs")}
     cfg["labels"] |= dataclasses.asdict(TEST_PARAMS)
     cfg["time"]["seasons"][0] |= {"start": "2023-11-20", "end": "2023-11-22"}
     cfg["stations"] |= {**STATIONS_CFG, "data_dir": str(data_dir), "matched_far": 0.6}
+
+    cells = station_cell(
+        [cell[0] for cell in (CELL_A, CELL_B, CELL_C)],
+        [cell[1] for cell in (CELL_A, CELL_B, CELL_C)],
+        cfg["stations"]["station_cell_deg"],
+    )
+    splits = pd.DataFrame(
+        {
+            "kind": ["night_block"] * 3 + ["station_cell"] * 3,
+            "key": ["2023-11-20", "2023-11-21", "2023-11-22", *cells],
+            "fold": [1, 2, 5, 3, 4, 5],
+        }
+    )
+    save_splits(cfg, splits)
+    with_folds = assign_folds(cases, splits, np.datetime64("2023-11-20"), cfg["stations"])
+    is_selection = held_out_part(with_folds, cfg["stations"]["n_folds"]) == "selection"
+    cases.to_csv(data_dir / "cases_fixed_2023-24_with_held_out.csv", index=False)
+    cases[is_selection.to_numpy()].to_csv(data_dir / "cases_fixed_2023-24.csv", index=False)
     return cfg
 
 
@@ -544,7 +555,7 @@ def experiment_data(cfg: dict) -> tuple[xr.Dataset, pd.DataFrame]:
 
 def held_out_cases(cfg: dict) -> pd.DataFrame:
     """The scored cases of `experiment_config` that are in the held-out fold by night or by station."""
-    return experiment_cases(cfg, "2023-24")[1]
+    return experiment_cases(cfg, "2023-24", with_held_out=True)[1]
 
 
 def split_season(tmp_path: Path) -> tuple[xr.Dataset, pd.DataFrame, pd.DataFrame]:
@@ -955,8 +966,12 @@ def test_the_held_out_and_selection_tables_cannot_be_swapped(tmp_path):
 
 
 def test_experiment_cases_split_the_scored_cases_by_the_frozen_folds(tmp_path):
-    selection, held_out = experiment_cases(experiment_config(tmp_path), "2023-24")
+    cfg = experiment_config(tmp_path)
+    selection, held_out = experiment_cases(cfg, "2023-24", with_held_out=True)
     assert (len(selection), len(held_out)) == (24, 36)
+    # validate's own case table holds the same selection cases and no held-out case
+    plain_selection, plain_held_out = experiment_cases(cfg, "2023-24")
+    assert plain_selection.equals(selection) and plain_held_out.empty
     assert selection["case"].tolist() == list(range(24)) and held_out["case"].tolist() == list(range(36))
     assert (held_out_part(selection, 5) == "selection").all()
     assert (held_out_part(held_out, 5) != "selection").all()

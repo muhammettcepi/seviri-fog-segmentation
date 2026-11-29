@@ -15,9 +15,17 @@ import xarray as xr
 from fogseg.label_store import LABEL_CHANNELS
 from fogseg.labels import LabelParams, label_night
 from fogseg.scores import COUNT_NAMES, contingency, counts_by_night, paired_difference, skill
-from fogseg.splits import assign_folds, cv_folds, held_out_part, night_block_start, read_splits, splits_path
+from fogseg.splits import (
+    assign_folds,
+    cv_folds,
+    held_out_part,
+    night_block_start,
+    read_splits,
+    split_parameters,
+    splits_path,
+)
 from fogseg.tuning import grid_values
-from fogseg.validation import TRUTH_NO, TRUTH_YES, night_of, read_case_table, season_start
+from fogseg.validation import TRUTH_NO, TRUTH_YES, night_of, read_case_table, season_days, season_start
 
 log = logging.getLogger(__name__)
 
@@ -58,13 +66,27 @@ def scored_cases(cases: pd.DataFrame) -> pd.DataFrame:
     return scored.assign(case=np.arange(len(scored)))
 
 
-def experiment_cases(cfg: dict, season: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """The scored selection cases and the scored held-out cases of a season, split by its frozen folds."""
+def experiment_cases(
+    cfg: dict, season: str, with_held_out: bool = False
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The scored selection cases and the scored held-out cases of a season, split by its frozen folds.
+
+    `fogseg validate` leaves the held-out cases out of its case table, so without `with_held_out` the
+    held-out part is empty. The held-out run reads the table of `fogseg validate --open-held-out`
+    instead; both tables hold the same selection cases.
+    """
     stations_cfg = cfg["stations"]
     data_dir = Path(stations_cfg["data_dir"])
-    splits = read_splits(splits_path(data_dir, season))
-    cases = read_case_table(data_dir / f"cases_{cfg['labels']['mode']}_{season}.csv")
-    with_folds = assign_folds(cases, splits, season_start(cfg, season), cfg["region"]["bbox"], stations_cfg)
+    expected = split_parameters(stations_cfg, season, *season_days(cfg, season))
+    splits = read_splits(splits_path(data_dir, season), expected)
+    suffix = "_with_held_out" if with_held_out else ""
+    cases_path = data_dir / f"cases_{cfg['labels']['mode']}_{season}{suffix}.csv"
+    if with_held_out and not cases_path.exists():
+        raise FileNotFoundError(
+            f"{cases_path} not found; it holds the held-out cases: run "
+            f"`fogseg validate --season {season} --open-held-out` first"
+        )
+    with_folds = assign_folds(read_case_table(cases_path), splits, season_start(cfg, season), stations_cfg)
     is_selection = held_out_part(with_folds, stations_cfg["n_folds"]) == "selection"
     return scored_cases(with_folds[is_selection]), scored_cases(with_folds[~is_selection])
 

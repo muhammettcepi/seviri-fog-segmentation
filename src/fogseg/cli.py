@@ -514,6 +514,8 @@ def cmd_held_out(args: argparse.Namespace) -> None:
         winner,
     )
     from fogseg.labels import LabelParams
+    from fogseg.provenance import append_opening, file_digest
+    from fogseg.splits import splits_path
     from fogseg.validation import season_start
 
     cfg = load_config(args.config)
@@ -538,12 +540,25 @@ def cmd_held_out(args: argparse.Namespace) -> None:
     best = winner(cv_table)
     options = json.loads(cv_table.loc[cv_table["variant"] == best, "options"].iloc[0])
 
-    selection, held_out = experiment_cases(cfg, season)
+    selection, held_out = experiment_cases(cfg, season, with_held_out=True)
     with xr.open_zarr(cfg["data"]["processed_path"], consolidated=False) as data:
         table, decision = held_out_comparison(
             data, selection, held_out, params, (best, options), stations_cfg, season_start(cfg, season)
         )
     record = decision_record(decision, params, options)
+    # The held-out cases have now been scored: on record even if writing the result fails below
+    n_openings = append_opening(
+        data_dir / HELD_OUT_LOG,
+        command="experiment --phase B --held-out",
+        season=season,
+        mode=labels_cfg["mode"],
+        label_store_created="relabelled from the dataset",
+        split=file_digest(splits_path(data_dir, season)),
+        held_out_cases=len(held_out),
+    )
+    log.warning(
+        "Opened the held-out cases for winner %s: opening %d listed in %s", best, n_openings, HELD_OUT_LOG
+    )
 
     log.info("Held-out baseline: %s at %g", params.fog_index, record["baseline_threshold"])
     log.info(
