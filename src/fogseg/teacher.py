@@ -91,6 +91,20 @@ class TeacherParams:
 
 def make_model(options: dict, seed: int):
     """An unfitted classifier of a model setting's options."""
+    if options["model"] == "xgboost":
+        # Optional: only the literature baselines use it (pip install -e ".[baselines]")
+        from xgboost import XGBClassifier
+
+        return XGBClassifier(
+            learning_rate=options["learning_rate"],
+            max_depth=options["max_depth"],
+            min_child_weight=options["min_child_weight"],
+            n_estimators=options["n_estimators"],
+            reg_alpha=options["reg_alpha"],
+            reg_lambda=options["reg_lambda"],
+            tree_method="hist",
+            random_state=seed,
+        )
     if options["model"] == "logistic":
         return make_pipeline(
             SimpleImputer(strategy="median"),

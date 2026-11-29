@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     import xarray as xr
 
     from fogseg.experiment import KeepDecision
+    from fogseg.labels import LabelParams
     from fogseg.teacher import TeacherModel, TeacherParams
     from fogseg.tuning import Decision
     from fogseg.unet_train import UNetParams
@@ -850,6 +851,165 @@ def cmd_teacher_held_out(args: argparse.Namespace) -> None:
     log.info("Wrote %s and %s", table_path, record_path)
 
 
+def baseline_case_features(
+    cfg: dict, cases: pd.DataFrame, params: LabelParams, groups: list[str]
+) -> pd.DataFrame:
+    """The features of `groups` at the pixel of every case, read from the dataset night by night."""
+    import xarray as xr
+
+    from fogseg.features import case_features, read_static
+
+    with xr.open_zarr(cfg["data"]["processed_path"], consolidated=False) as data:
+        static = read_static(data, Path(cfg["dem"]["out_path"]), groups)
+        return case_features(data, cases, static, None, params, groups)
+
+
+def cmd_baseline(args: argparse.Namespace) -> None:
+    if args.held_out:
+        cmd_baseline_held_out(args)
+        return
+
+    import dataclasses
+    import json
+
+    from fogseg.baseline import (
+        BASELINES,
+        baseline_params,
+        baseline_paths,
+        cross_validate_baseline,
+        matched_p_star,
+    )
+    from fogseg.experiment import RULE_MODE, check_rule_mode, experiment_cases
+    from fogseg.labels import LabelParams
+    from fogseg.teacher import TeacherParams, fit_teacher, save_teacher, teacher_record
+
+    cfg = load_config(args.config)
+    labels_cfg, stations_cfg = cfg["labels"], cfg["stations"]
+    season = args.season or stations_cfg["tune_season"]
+    require_tune_season(stations_cfg, season, "used to fit a baseline")
+    check_rule_mode(labels_cfg["mode"], "fogseg baseline")
+
+    data_dir = Path(stations_cfg["data_dir"])
+    paths = baseline_paths(data_dir, args.name)
+    for key in ("held_out_table", "held_out_record"):
+        if paths[key].exists():
+            raise FileExistsError(
+                f"{paths[key]} exists; a rerun would overwrite the record of the held-out result"
+            )
+    paths["config"].unlink(missing_ok=True)
+
+    selection, _ = experiment_cases(cfg, season)
+    params = LabelParams.from_config(labels_cfg)
+    base = baseline_params(TeacherParams.from_config(cfg["teacher"]), args.name)
+    features = baseline_case_features(cfg, selection, params, base.feature_groups)
+    table, fold_probs = cross_validate_baseline(features, selection, args.name, base, stations_cfg)
+    for row in table[table["fold"] == "pooled"].itertuples():
+        log.info(
+            "Baseline %s at %g: pooled POD %.3f, FAR %.3f, CSI %.3f",
+            row.variant,
+            row.value,
+            row.pod,
+            row.far,
+            row.csi,
+        )
+
+    p_star = matched_p_star(table, args.name)
+    setting = (args.name, BASELINES[args.name][1])
+    model = fit_teacher(features, selection, setting, fold_probs, p_star, base, params, stations_cfg["seed"])
+    save_teacher(model, Path(base.model_path))
+    write_atomically(paths["cv"], table.to_csv(index=False))
+    record = teacher_record(season, RULE_MODE, params, stations_cfg, dataclasses.asdict(base), data_dir)
+    write_atomically(paths["config"], json.dumps(record, indent=2))
+    log.info("Wrote %s, %s and %s", paths["cv"], paths["config"], base.model_path)
+
+
+def baseline_sources(cfg: dict, held_out: pd.DataFrame, name: str, labels: dict) -> dict:
+    """The labels compared on the held-out cases: the rule, the baseline at both decisions, and the teacher and
+    the U-Net where their stores exist."""
+    import xarray as xr
+
+    from fogseg.label_store import label_store_path
+    from fogseg.unet_eval import labels_at_cases
+
+    sources = {
+        "rule": held_out["label"].to_numpy().astype("uint8"),
+        name: labels["matched"],
+        f"{name}_native": labels["native"],
+    }
+    stores = {
+        "teacher": label_store_path(Path(cfg["labels"]["output_dir"]), "teacher"),
+        "unet": Path(cfg["unet"]["predictions_path"]),
+    }
+    for source, path in stores.items():
+        if not path.exists():
+            log.warning("%s is missing; the %s rows are left out", path, source)
+            continue
+        with xr.open_zarr(path, consolidated=False) as store:
+            sources[source] = labels_at_cases(store, held_out)
+    return sources
+
+
+def cmd_baseline_held_out(args: argparse.Namespace) -> None:
+    import dataclasses
+    import json
+
+    from fogseg.baseline import baseline_labels, baseline_params, baseline_paths
+    from fogseg.experiment import RULE_MODE, check_same_config, check_split, experiment_cases
+    from fogseg.labels import LabelParams
+    from fogseg.teacher import TeacherParams, load_teacher, teacher_record
+    from fogseg.unet_eval import NOTE, comparison, held_out_table
+    from fogseg.validation import season_start
+
+    cfg = load_config(args.config)
+    labels_cfg, stations_cfg = cfg["labels"], cfg["stations"]
+    season = args.season or stations_cfg["tune_season"]
+    require_tune_season(stations_cfg, season, "scored on the held-out set")
+
+    data_dir = Path(stations_cfg["data_dir"])
+    paths = baseline_paths(data_dir, args.name)
+    for key in ("held_out_table", "held_out_record"):
+        if paths[key].exists():
+            raise FileExistsError(f"{paths[key]} exists; the held-out set is opened once per baseline")
+    if not paths["config"].exists():
+        raise FileNotFoundError(
+            f"{paths['config']} not found; run `fogseg baseline --name {args.name}` first"
+        )
+    params = LabelParams.from_config(labels_cfg)
+    base = baseline_params(TeacherParams.from_config(cfg["teacher"]), args.name)
+    current = teacher_record(season, RULE_MODE, params, stations_cfg, dataclasses.asdict(base), data_dir)
+    check_same_config(json.loads(paths["config"].read_text(encoding="utf-8")), current)
+    model = load_teacher(Path(base.model_path), base.feature_groups)
+
+    selection, held_out = experiment_cases(cfg, season, with_held_out=True)
+    check_split(selection, held_out, stations_cfg["n_folds"])
+    check_held_out_rule_table(cfg, season, data_dir, held_out)
+    features = baseline_case_features(cfg, held_out, params, base.feature_groups)
+    sources = baseline_sources(cfg, held_out, args.name, baseline_labels(model, features))
+    table = held_out_table(held_out, sources, stations_cfg["n_folds"])
+    start = season_start(cfg, season)
+    pairs = [(args.name, "rule")] + [(other, args.name) for other in ("teacher", "unet") if other in sources]
+    comparisons = {
+        f"{candidate}_vs_{reference}": comparison(
+            held_out, sources, candidate, reference, stations_cfg, start
+        )
+        for candidate, reference in pairs
+    }
+    log_held_out_opening(
+        data_dir,
+        f"baseline --name {args.name} --held-out",
+        season,
+        labels_cfg["mode"],
+        "relabelled from the dataset",
+        len(held_out),
+    )
+
+    record = {"comparisons": comparisons, "p_star": model.p_star, "setting": model.setting, "note": NOTE}
+    write_atomically(paths["held_out_table"], table.to_csv(index=False))
+    write_atomically(paths["held_out_record"], json.dumps(record, indent=2))
+    log_comparisons(comparisons)
+    log.info("Wrote %s and %s", paths["held_out_table"], paths["held_out_record"])
+
+
 def decision_record(decision: KeepDecision | None) -> dict | None:
     """A keep decision as a JSON-ready dict, None for no decision."""
     import dataclasses
@@ -1620,6 +1780,25 @@ def add_model_commands(sub: argparse._SubParsersAction) -> None:
         help="score the saved teacher against the configured rule on the held-out cases, once",
     )
     teacher.set_defaults(func=cmd_teacher)
+
+    baseline = sub.add_parser(
+        "baseline",
+        help="rebuild a method from the literature on this data, cross-validate it, then fit and save it",
+    )
+    baseline.add_argument("--config", default="configs/default.yaml")
+    baseline.add_argument("--season", help="default and only allowed: stations.tune_season of the config")
+    baseline.add_argument(
+        "--name",
+        required=True,
+        choices=["jahani"],
+        help="jahani: Jahani et al. (2025), XGBoost on four SEVIRI infrared quantities and their texture",
+    )
+    baseline.add_argument(
+        "--held-out",
+        action="store_true",
+        help="score the saved baseline with the rule, the teacher and the U-Net on the held-out cases, once",
+    )
+    baseline.set_defaults(func=cmd_baseline)
 
     train = sub.add_parser(
         "train", help="cross-validate the U-Net settings on the tuning season, then fit and save the winner"

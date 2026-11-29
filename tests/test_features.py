@@ -22,7 +22,8 @@ from fogseg.label_store import LABEL_CHANNELS
 from fogseg.labels import FOG, IGNORE, emissivity_39
 from fogseg.validation import night_of
 
-ALL_GROUPS = list(FEATURE_GROUPS)
+# The teacher's groups; `jahani` belongs to the literature baseline and is tested in test_baseline.py
+ALL_GROUPS = [group for group in FEATURE_GROUPS if group != "jahani"]
 SCENE_OF_CASE_1, SCENE_OF_CASE_2 = 3, 1
 IR_108 = 270.0  # the flat IR_108 of the scenes of `tiny_season`
 
