@@ -139,9 +139,54 @@ the same decks, and has no hatched band.
   itself carry geography, and the point loss used the selection stations on other nights.
 - **One season, one model.** About 60 scenes per night fold. The CV folds spread by 0.12 POD, so one season's
   held-out score is a rough measure.
-- **The width was not explored here.** A 32-channel U-Net was cross-validated on Colab in the first round
-  (`feature/unet-colab`); on the RTX 5060 Laptop GPU (8 GB) it is now feasible locally. Its held-out score would be
-  another look, unless it is judged on the test season.
+- **The width.** 16 top-level channels were chosen to fit the 4 GB GTX 1050 Ti of the first round. A wider net
+  is compared on the cross-validation only, [below](#a-wider-u-net-on-colab).
+
+## A wider U-Net on Colab
+
+[`notebooks/03_train_unet_colab.ipynb`](../../notebooks/03_train_unet_colab.ipynb) trains the same protocol with
+`unet.base_channels` 32 (7.85 M weights) or 48 (17.66 M weights). What has to be on Drive, and how to copy it, is in
+[the README](../../README.md#training-a-wider-u-net-on-colab). Only the width changes. The second round ran the same
+protocol locally instead, on the RTX 5060 Laptop GPU, in its own folder `runs/unet_base32`.
+
+- **A wider model is compared on the CV over night folds 1–4 only**, as pooled POD at FAR ≤ 0.28, from `unet_cv.csv`.
+  The notebook does not run `fogseg predict` or `fogseg evaluate`. A held-out score would be a fifth look at spent
+  cases, unless the owner agrees to judge the wider model on the test season instead.
+- **The test season stays closed.** Its case tables are never copied to Drive. The notebook stops if the Drive
+  stations folder holds anything but the case table and the split file of 2023-24 with their `.json` records.
+- **The local record is safe.** `fogseg train` refuses a stations folder with `unet_held_out.*`, so each run has its
+  own stations folder, `runs/unet_base<width>/stations`, with copies of the four files and without that record. The
+  stations folder of the 16-channel run is not touched.
+- **Same inputs.** The notebook checks the sha256 of the four files and the creation time of the label store against
+  the record of the 16-channel run before training.
+
+**Result of the second round: 32 channels did not beat 16.** On the current teacher labels the winner is again the
+same setting, with pooled POD 0.842 against 0.848 at FAR 0.279 against 0.278, so by the rule of the highest pooled POD
+the 16-channel model stays. Width 48 has not been run.
+
+| Top channels | Setting | p* | Pooled POD | Pooled FAR | Pooled CSI | POD per fold 1 / 2 / 3 / 4 |
+|---|---|---|---|---|---|---|
+| 16 | 1 soft | 0.44 | 0.837 | 0.280 | 0.631 | 0.817 / 0.797 / 0.832 / 0.892 |
+| 32 | 1 soft | 0.46 | 0.832 | 0.277 | 0.631 | 0.803 / 0.777 / 0.851 / 0.882 |
+| 16 | 2 hard | 0.90 | 0.827 | 0.283 | 0.623 | 0.784 / 0.774 / 0.856 / 0.880 |
+| 32 | 2 hard | 0.90 | 0.838 | 0.283 | 0.629 | 0.799 / 0.767 / 0.884 / 0.882 |
+| 16 | 3 soft + points 0.25 | 0.43 | 0.842 | 0.279 | 0.635 | 0.817 / 0.785 / 0.856 / 0.895 |
+| 32 | 3 soft + points 0.25 | 0.44 | 0.839 | 0.277 | 0.635 | 0.808 / 0.774 / 0.866 / 0.891 |
+| **16** | **4 soft + points 1.0** | **0.39** | **0.848** | **0.278** | **0.639** | 0.822 / 0.788 / 0.860 / 0.905 |
+| 32 | 4 soft + points 1.0 | 0.39 | 0.842 | 0.279 | 0.634 | 0.821 / 0.790 / 0.842 / 0.899 |
+
+- **Four times the weights bought nothing measurable, again.** The two widths differ by 0.011 POD or less in every
+  setting, in both directions: the wider net is ahead on the hard targets and behind on the other three. In the
+  winning setting it is behind by 0.006 pooled, within 0.002 in three folds and 0.018 behind in the fourth.
+- **The order of the settings is nearly the same**, and the point loss helps at both widths.
+- **Each row is one training per fold**, now on the same GPU, but the run-to-run noise was still not measured, so a
+  difference of 0.006 POD is not proof that the wider net is worse. It only shows no sign that it is better.
+- **The held-out cases and the test season were not used.** The 32-channel `unet.pt` stays in `runs/unet_base32` and
+  has not been applied to any held-out or test scene; `held_out_openings.csv` has no entry for it.
+
+The training took 1 h 7 min on the RTX 5060 Laptop GPU (about 15.5 min per setting), against 1 h 57 min on the Colab
+GPU in the first round, where 32 channels scored 0.807 against 0.821 for 16. MLflow experiment `fogseg-unet-colab` in
+the local `mlflow.db`.
 
 ## Reproduce
 
