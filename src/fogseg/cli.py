@@ -716,6 +716,8 @@ def cmd_teacher_held_out(args: argparse.Namespace) -> None:
     from fogseg.experiment import check_same_config, experiment_cases
     from fogseg.features import open_era5, read_static
     from fogseg.labels import LabelParams
+    from fogseg.provenance import append_opening, file_digest
+    from fogseg.splits import splits_path
     from fogseg.teacher import TeacherParams, load_teacher, teacher_held_out, teacher_record
     from fogseg.validation import season_start
 
@@ -746,7 +748,7 @@ def cmd_teacher_held_out(args: argparse.Namespace) -> None:
     teacher = load_teacher(model_path, groups)
     oof = pd.read_csv(oof_path, dtype={"station": str}, parse_dates=["scene_time"])
 
-    selection, held_out = experiment_cases(cfg, season)
+    selection, held_out = experiment_cases(cfg, season, with_held_out=True)
     with ExitStack() as stack:
         data = stack.enter_context(xr.open_zarr(cfg["data"]["processed_path"], consolidated=False))
         static = read_static(data, Path(cfg["dem"]["out_path"]), groups)
@@ -765,6 +767,19 @@ def cmd_teacher_held_out(args: argparse.Namespace) -> None:
             static,
             era5_store,
         )
+    # The held-out cases have now been scored: on record even if writing the result fails below
+    n_openings = append_opening(
+        data_dir / HELD_OUT_LOG,
+        command="teacher --held-out",
+        season=season,
+        mode=labels_cfg["mode"],
+        label_store_created="teacher and rule relabelled from the dataset",
+        split=file_digest(splits_path(data_dir, season)),
+        held_out_cases=len(held_out),
+    )
+    log.warning(
+        "Opened the held-out cases for the teacher: opening %d listed in %s", n_openings, HELD_OUT_LOG
+    )
 
     record = {
         "teacher": decision_record(teacher_decision),

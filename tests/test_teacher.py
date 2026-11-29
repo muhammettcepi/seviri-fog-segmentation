@@ -699,7 +699,7 @@ def held_out_run(tmp_path, teacher_hits_more=True, correction_km=None, probabili
     By default it is 0.9 (all fog) or 0 (no fog); the rule is too strict to ever call fog.
     """
     cfg = teacher_config(tmp_path)
-    selection, held_out = experiment_cases(cfg, "2023-24")
+    selection, held_out = experiment_cases(cfg, "2023-24", with_held_out=True)
     groups = cfg["teacher"]["feature_groups"]
     teacher = TeacherModel(
         setting="toy",
@@ -778,7 +778,7 @@ def test_feeders_lift_the_ignored_probabilities_of_unseen_stations_only(tmp_path
 
 def test_mixed_up_selection_and_held_out_cases_are_refused(tmp_path):
     cfg = teacher_config(tmp_path)
-    selection, held_out = experiment_cases(cfg, "2023-24")
+    selection, held_out = experiment_cases(cfg, "2023-24", with_held_out=True)
     nothing = (None,) * 3
     with pytest.raises(ValueError, match="held-out cases include"):
         teacher_held_out(None, selection, selection, *nothing, cfg["stations"], None, None, None)
