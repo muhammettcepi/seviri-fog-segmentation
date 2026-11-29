@@ -146,44 +146,47 @@ the same decks, and has no hatched band.
 
 [`notebooks/03_train_unet_colab.ipynb`](../../notebooks/03_train_unet_colab.ipynb) trains the same protocol with
 `unet.base_channels` 32 (7.85 M weights) or 48 (17.66 M weights). What has to be on Drive, and how to copy it, is in
-[the README](../../README.md#training-a-wider-u-net-on-colab). Only the width changes.
+[the README](../../README.md#training-a-wider-u-net-on-colab). Only the width changes. The second round ran the same
+protocol locally instead, on the RTX 5060 Laptop GPU, in its own folder `runs/unet_base32`.
 
 - **A wider model is compared on the CV over night folds 1–4 only**, as pooled POD at FAR ≤ 0.28, from `unet_cv.csv`.
   The notebook does not run `fogseg predict` or `fogseg evaluate`. A held-out score would be a fifth look at spent
   cases, unless the owner agrees to judge the wider model on the test season instead.
 - **The test season stays closed.** Its case tables are never copied to Drive. The notebook stops if the Drive
-  stations folder holds anything but `cases_fixed_2023-24.csv` and `splits_2023-24.csv`.
+  stations folder holds anything but the case table and the split file of 2023-24 with their `.json` records.
 - **The local record is safe.** `fogseg train` refuses a stations folder with `unet_held_out.*`, so each run has its
-  own stations folder on Drive, `runs/unet_base<width>/stations`, with copies of the two files and without that
-  record. The folder on this machine is not touched.
-- **Same inputs.** The notebook checks the sha256 of the two files and the creation time of the label store against
+  own stations folder, `runs/unet_base<width>/stations`, with copies of the four files and without that record. The
+  stations folder of the 16-channel run is not touched.
+- **Same inputs.** The notebook checks the sha256 of the four files and the creation time of the label store against
   the record of the 16-channel run before training.
 
-**Result: 32 channels did not beat 16.** The winner is the same setting, with pooled POD 0.807 against 0.821 at the
-same FAR of 0.277, so by the rule of the highest pooled POD the 16-channel model stays. Width 48 has not been run.
+**Result of the second round: 32 channels did not beat 16.** On the current teacher labels the winner is again the
+same setting, with pooled POD 0.842 against 0.848 at FAR 0.279 against 0.278, so by the rule of the highest pooled POD
+the 16-channel model stays. Width 48 has not been run.
 
 | Top channels | Setting | p* | Pooled POD | Pooled FAR | Pooled CSI | POD per fold 1 / 2 / 3 / 4 |
 |---|---|---|---|---|---|---|
-| 16 | 1 soft | 0.48 | 0.770 | 0.277 | 0.595 | 0.720 / 0.711 / 0.832 / 0.809 |
-| 32 | 1 soft | 0.48 | 0.768 | 0.278 | 0.593 | 0.722 / 0.708 / 0.830 / 0.804 |
-| 16 | 2 hard | 0.77 | 0.776 | 0.280 | 0.596 | 0.725 / 0.703 / 0.841 / 0.822 |
-| 32 | 2 hard | 0.76 | 0.772 | 0.280 | 0.594 | 0.723 / 0.711 / 0.841 / 0.805 |
-| 16 | 3 soft + points 0.25 | 0.46 | 0.794 | 0.275 | 0.610 | 0.748 / 0.730 / 0.842 / 0.842 |
-| 32 | 3 soft + points 0.25 | 0.46 | 0.796 | 0.277 | 0.610 | 0.745 / 0.743 / 0.840 / 0.849 |
-| **16** | **4 soft + points 1.0** | **0.40** | **0.821** | **0.277** | **0.624** | 0.776 / 0.749 / 0.863 / 0.880 |
-| 32 | 4 soft + points 1.0 | 0.41 | 0.807 | 0.277 | 0.617 | 0.771 / 0.743 / 0.833 / 0.869 |
+| 16 | 1 soft | 0.44 | 0.837 | 0.280 | 0.631 | 0.817 / 0.797 / 0.832 / 0.892 |
+| 32 | 1 soft | 0.46 | 0.832 | 0.277 | 0.631 | 0.803 / 0.777 / 0.851 / 0.882 |
+| 16 | 2 hard | 0.90 | 0.827 | 0.283 | 0.623 | 0.784 / 0.774 / 0.856 / 0.880 |
+| 32 | 2 hard | 0.90 | 0.838 | 0.283 | 0.629 | 0.799 / 0.767 / 0.884 / 0.882 |
+| 16 | 3 soft + points 0.25 | 0.43 | 0.842 | 0.279 | 0.635 | 0.817 / 0.785 / 0.856 / 0.895 |
+| 32 | 3 soft + points 0.25 | 0.44 | 0.839 | 0.277 | 0.635 | 0.808 / 0.774 / 0.866 / 0.891 |
+| **16** | **4 soft + points 1.0** | **0.39** | **0.848** | **0.278** | **0.639** | 0.822 / 0.788 / 0.860 / 0.905 |
+| 32 | 4 soft + points 1.0 | 0.39 | 0.842 | 0.279 | 0.634 | 0.821 / 0.790 / 0.842 / 0.899 |
 
-- **Four times the weights bought nothing measurable.** Settings 1 to 3 differ by 0.004 POD or less. In setting 4 the
-  wider net is behind in each fold, by 0.005 to 0.030.
-- **The order of the settings is the same**, and the point loss helps at both widths.
-- **Each row is one training per fold, on different GPUs.** The 16-channel run was on the GTX 1050 Ti and the
-  32-channel run on Colab, and the run-to-run noise was not measured, so a difference of 0.013 POD is not proof that
-  the wider net is worse. It only shows no sign that it is better.
-- **The held-out cases and the test season were not used.** The 32-channel `unet.pt` stays on Drive and has not been
-  applied to any held-out or test scene.
+- **Four times the weights bought nothing measurable, again.** The two widths differ by 0.011 POD or less in every
+  setting, in both directions: the wider net is ahead on the hard targets and behind on the other three. In the
+  winning setting it is behind by 0.006 pooled, within 0.002 in three folds and 0.018 behind in the fourth.
+- **The order of the settings is nearly the same**, and the point loss helps at both widths.
+- **Each row is one training per fold**, now on the same GPU, but the run-to-run noise was still not measured, so a
+  difference of 0.006 POD is not proof that the wider net is worse. It only shows no sign that it is better.
+- **The held-out cases and the test season were not used.** The 32-channel `unet.pt` stays in `runs/unet_base32` and
+  has not been applied to any held-out or test scene; `held_out_openings.csv` has no entry for it.
 
-The training took 1 h 57 min on the Colab GPU. MLflow experiment `fogseg-unet-colab` in `MyDrive/fogseg/mlflow/mlflow.db`:
-the `train` run `ba715c7d4fd14c32a9c6c6d6f9887ef3` and the `final` run `1c2dd3b5a6a844d08567833e47b675e1`.
+The training took 1 h 7 min on the RTX 5060 Laptop GPU (about 15.5 min per setting), against 1 h 57 min on the Colab
+GPU in the first round, where 32 channels scored 0.807 against 0.821 for 16. MLflow experiment `fogseg-unet-colab` in
+the local `mlflow.db`.
 
 ## Reproduce
 
