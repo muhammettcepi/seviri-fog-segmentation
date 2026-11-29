@@ -231,9 +231,11 @@ cases).
 
 The `labels` section also has options for other versions of the rule: `texture` (the smoothness test, or none),
 `fog_index` (the BTD or the 3.9 µm emissivity index), `split_window` (`fixed` or the KMA line) and `temporal_relax`
-(a near miss next to fog in the slot before or after becomes fog). Their defaults give the rule above. The best
-combination (no smoothness test, the emissivity index at 0.80, a 0.5 K relax) gained 0.04 POD at a lower FAR on the
-held-out cases, but the 95 % interval of the gain reached below zero, so it did not replace the default.
+(a near miss next to fog in the slot before or after becomes fog). Their code defaults give the rule above. The best
+combination, no smoothness test and the emissivity index at 0.81, gained 0.047 POD at a lower FAR on the held-out
+cases (POD 0.50 against 0.45, FAR 0.27 against 0.28; 95 % interval of the gain +0.004 to +0.080), so it was kept:
+`configs/default.yaml` sets `texture: none`, `fog_index: emissivity` and `emissivity_max: 0.81`, and the fixed label
+store is made with it. The statistics above describe the 4.0 K rule.
 
 ### Limitations
 

@@ -474,6 +474,9 @@ def write_config(tmp_path: Path, dataset: Path, mode: str) -> Path:
     cfg["data"]["processed_path"] = str(dataset)
     cfg["labels"]["output_dir"] = str(tmp_path / "labels")
     cfg["labels"]["mode"] = mode
+    if mode == "dynamic":
+        # The dynamic mode finds a BTD peak, so it needs the BTD index, not the configured emissivity index
+        cfg["labels"] |= {"fog_index": "btd", "emissivity_max": None}
     config_path = tmp_path / "config.yaml"
     config_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
     return config_path

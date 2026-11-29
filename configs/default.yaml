@@ -46,10 +46,11 @@ labels:
   uncertainty_band: 0.5
   min_blob_pixels: 5
   # texture: ir108_std3 | btd_std3 | ir108_mad5 | blob | none; fog_index: btd | emissivity;
-  # split_window: fixed | kma; the defaults are the original rule
-  texture: ir108_std3
-  fog_index: btd
-  emissivity_max: null
+  # split_window: fixed | kma. Phase B kept no smoothness test and the emissivity index at 0.81 (held-out
+  # POD +0.047 at a lower FAR, see docs/notes/better_labels.md); the code defaults are the original rule
+  texture: none
+  fog_index: emissivity
+  emissivity_max: 0.81
   split_window: fixed
   temporal_relax: 0.0
   temporal_max_dt108: 2.0

@@ -161,7 +161,8 @@ with a blocked four-fold cross-validation on the selection cases: each fold pick
 highest without passing 0.28 on its training part, and is scored on its test part. The pooled row adds up the four
 test parts. The case set is the same for every variant, so a variant that calls a case obscured gets "no" for it.
 
-The label options are new settings in the `labels:` section; their defaults give exactly the old labels.
+The label options are new settings in the `labels:` section; their code defaults give exactly the old labels. The
+config now sets the kept winner (see below): `texture: none`, `fog_index: emissivity`, `emissivity_max: 0.81`.
 
 | Option | Values |
 |---|---|
@@ -172,76 +173,92 @@ The label options are new settings in the `labels:` section; their defaults give
 
 ### Cross-validation
 
+These are the results on the redrawn split (22 November). Phase B first ran on the first split, where the winner was
+variant 10 and was not kept (held-out POD gain +0.038, interval −0.004 to +0.069); that run is superseded, since part
+of its selection cases are held out now.
+
 | Variant | Threshold per fold | Pooled POD | Pooled FAR | Pooled CSI |
 |---|---|---|---|---|
-| 1 baseline | 4.25, 4.00, 4.50, 4.25 K | 0.33 | 0.27 | 0.29 |
-| 2 texture `btd_std3` | same as 1 | 0.36 | 0.28 | 0.32 |
-| 3 texture `ir108_mad5` | same as 1 | 0.36 | 0.28 | 0.32 |
-| 4 texture `blob` | same as 1 | 0.36 | 0.28 | 0.32 |
-| 5 texture `none` | same as 1 | 0.37 | 0.28 | 0.32 |
-| 6 band 0.25 K | 4.50, 4.25, 4.75, 4.50 K | 0.33 | 0.27 | 0.29 |
-| 7 emissivity | 0.81, 0.82, 0.80, 0.81 | 0.37 | 0.27 | 0.32 |
-| 8 split window `kma` | 4.00, 4.25, 4.50, 5.50 K | 0.02 | 0.37 | 0.02 |
-| 9 = 5 + 7 | 0.80, 0.82, 0.79, 0.81 | 0.38 | 0.28 | 0.33 |
-| **10 = 9 + relax 0.5 K** | 0.80, 0.81, 0.79, 0.80 | **0.40** | 0.28 | **0.34** |
-| 10 = 9 + relax 1.0 K | 0.80, 0.81, 0.78, 0.80 | 0.38 | 0.28 | 0.33 |
-| 10 = 9 + relax 1.5 K | 0.79, 0.81, 0.77, 0.79 | 0.34 | 0.28 | 0.30 |
+| 1 baseline | 4.00, 4.00, 4.25, 4.25 K | 0.35 | 0.27 | 0.31 |
+| 2 texture `btd_std3` | same as 1 | 0.39 | 0.27 | 0.34 |
+| 3 texture `ir108_mad5` | same as 1 | 0.39 | 0.27 | 0.34 |
+| 4 texture `blob` | same as 1 | 0.39 | 0.27 | 0.34 |
+| 5 texture `none` | same as 1 | 0.39 | 0.27 | 0.34 |
+| 6 band 0.25 K | 4.25, 4.25, 4.50, 4.50 K | 0.35 | 0.27 | 0.31 |
+| 7 emissivity | 0.82, 0.82, 0.81, 0.81 | 0.39 | 0.26 | 0.34 |
+| 8 split window `kma` | 4.00, 4.25, 4.25, 4.75 K | 0.03 | 0.31 | 0.02 |
+| **9 = 5 + 7** | 0.82, 0.82, 0.81, 0.81 | **0.43** | 0.27 | **0.37** |
+| 10 = 9 + relax 0.5 K | 0.81, 0.81, 0.80, 0.80 | 0.42 | 0.26 | 0.36 |
+| 10 = 9 + relax 1.0 K | 0.81, 0.81, 0.80, 0.80 | 0.43 | 0.27 | 0.37 |
+| 10 = 9 + relax 1.5 K | 0.81, 0.81, 0.80, 0.80 | 0.43 | 0.28 | 0.37 |
 
-The baseline scores lower here than in the phase A table (0.39 on the selection cases) because each fold had to raise
-its threshold to 4.25–4.5 K to keep the training FAR at 0.28; the phase A row is the configured 4.0 K.
+89,384 scored selection cases. The baseline scores lower here than in the phase A table (0.38 on the selection cases)
+because two folds had to raise the threshold to 4.25 K to keep the training FAR at 0.28; the phase A row is the
+configured 4.0 K.
 
-- **The smoothness test costs POD.** All four texture options gain about 0.03 at the same FAR, and dropping the test
-  gains the most. At matched FAR the threshold, not the texture, keeps the false alarms down.
+- **The smoothness test costs POD.** All four texture options gain about 0.04 at the same FAR, and dropping the test
+  gains as much as any. At matched FAR the threshold, not the texture, keeps the false alarms down.
 - **A narrower uncertainty band changes nothing.** With 0.25 K each fold picks a threshold 0.25 K higher and lands on
   the same POD and FAR.
-- **The emissivity index helps a little** (+0.04): the same BTD is a weaker signal on a warm top, which a fixed BTD
-  threshold ignores.
-- **The KMA split window fails on SEVIRI as written.** At the visible fog reports of the selection cases the median
-  IR10.8 − IR12.0 is +0.37 K (10–90 %: −0.12 to 1.06 K), while the KMA line expects −1.9 K at their median IR10.8 of
-  268 K; only 6 % lie within its ±1 K. Nearly all fog becomes obscured.
-- **Time helps, in a small dose.** Relaxing the threshold by 0.5 K next to fog in the slot before or after adds 0.02;
-  1.0 and 1.5 K add false alarms that force a stricter threshold and lose POD again.
+- **The emissivity index helps** (+0.04 alone, at a slightly lower FAR): the same BTD is a weaker signal on a warm top,
+  which a fixed BTD threshold ignores. Without the smoothness test the two gains add up to +0.08.
+- **The KMA split window fails on SEVIRI as written.** On the first split's selection cases the median IR10.8 − IR12.0
+  at the visible fog reports was +0.37 K (10–90 %: −0.12 to 1.06 K), while the KMA line expects −1.9 K at their median
+  IR10.8 of 268 K; only 6 % lay within its ±1 K. Nearly all fog becomes obscured.
+- **Time no longer helps.** Relaxing the threshold next to fog in the slot before or after does not beat variant 9 at
+  any of 0.5, 1.0 or 1.5 K; on the first split 0.5 K had added 0.02.
 
-The emissivity grid of the design, 0.80–1.00, ended too early: 0.80 is a BTD of about 4.4 K on a 268 K top, and
-variants 9 and 10 found no threshold within it that kept the FAR at 0.28 on every training part. The grid is now
-0.70–1.00 (`stations.emissivity_grid`), the same reach as the 7 K end of the BTD grid. Only the selection cases were
-read for this change; the first run's table is kept as `stations/experiment_B_grid080.csv`.
+The emissivity grid of the design, 0.80–1.00, ended too early on the first split: variants 9 and 10 found no threshold
+within it that kept the FAR at 0.28 on every training part. The grid is now 0.70–1.00 (`stations.emissivity_grid`),
+the same reach as the 7 K end of the BTD grid. Only the grid's range was changed, after reading the first split's
+selection cases; some of those are held out on the redrawn split. The winner's threshold, 0.81, lies inside the old
+grid, so the wider grid did not decide the result.
 
 ### Held-out comparison
 
 `fogseg experiment --phase B --held-out` chose the winner's threshold at FAR 0.28 on all selection cases (emissivity
-0.80) and scored it once against the configured rule, fixed 4.0 K, on the held-out cases. Full count; the POD and FAR
+0.81) and scored it once against the configured rule, fixed 4.0 K, on the held-out cases. Full count; the POD and FAR
 differences come from a paired bootstrap over the 11 night blocks of the held-out cases.
 
 | Part | Cases | Baseline POD | Winner POD | Baseline FAR | Winner FAR | Baseline CSI | Winner CSI |
 |---|---|---|---|---|---|---|---|
-| **held-out** | 27,011 | 0.43 | **0.47** | 0.25 | **0.24** | 0.38 | **0.41** |
-| unseen nights only | 9,480 | 0.48 | 0.55 | 0.27 | 0.27 | 0.41 | 0.46 |
-| unseen stations only | 14,603 | 0.37 | 0.38 | 0.25 | 0.21 | 0.33 | 0.34 |
-| both | 2,928 | 0.54 | 0.61 | 0.23 | 0.23 | 0.46 | 0.52 |
+| **held-out** | 25,590 | 0.45 | **0.50** | 0.28 | **0.27** | 0.39 | **0.42** |
+| unseen nights only | 10,005 | 0.50 | 0.57 | 0.26 | 0.26 | 0.42 | 0.47 |
+| unseen stations only | 13,029 | 0.40 | 0.41 | 0.30 | 0.29 | 0.34 | 0.35 |
+| both | 2,556 | 0.49 | 0.58 | 0.29 | 0.29 | 0.41 | 0.47 |
 
-- POD gain **+0.038**, 95 % interval **−0.004 to +0.069**.
-- FAR difference −0.013, 95 % interval −0.046 to +0.002.
+- POD gain **+0.047**, 95 % interval **+0.004 to +0.080**.
+- FAR difference −0.007, 95 % interval −0.027 to +0.006.
 
-The keep rule needs the POD-gain interval above zero and a FAR that is not higher. The FAR is lower, but the interval
-reaches −0.004, so **the winner is not kept** and the labels stay at fixed 4.0 K. The gain is probably real but too
-small for eleven night blocks to confirm; it is reported, not claimed. It sits mostly on unseen nights (+0.06) and
-hardly on unseen stations (+0.01), where the winner trades its gain for fewer false alarms.
+The keep rule needs the POD-gain interval above zero and a FAR that is not higher. Both hold, so **the winner is
+kept**: the labels are now made without the smoothness test and with the emissivity index at 0.81
+(`labels.texture: none`, `labels.fog_index: emissivity`, `labels.emissivity_max: 0.81`). The lower end of the interval
+is close to zero; the gain is real by the rule, but small. It sits mostly on unseen nights (+0.07) and barely on
+unseen stations (+0.01).
 
-The baseline rows repeat the phase A held-out table exactly, so the two phases score the same cases the same way. The
-held-out set has now been opened twice: for the phase A baseline and for this one winner. Phase C gets the last look.
+The baseline rows repeat the phase A held-out table exactly, so the two phases score the same cases the same way.
+`stations/held_out_openings.csv` lists this phase's two openings: `validate --open-held-out`, which wrote the held-out
+case table and showed only the baseline already known from phase A, and the one held-out run for the winner.
+
+With the new labels, `fogseg validate` gives on the selection cases POD 0.56, FAR 0.26 decided-only and POD 0.41,
+FAR 0.26 by the full count (0.48, 0.28 and 0.38, 0.28 with the 4.0 K labels). `fogseg diagnose` and `fogseg tune`
+refuse the new rule: their cause bands and grids are set for the BTD rule. The 4.0 K store is kept as
+`processed/labels_fixed_btd4.zarr`.
 
 ## What this means for phase C
 
-- The target is still the full-count POD at FAR 0.28 on the held-out cases: 0.43.
-- A rule change buys about 0.04 at best. The low-BTD half of the misses is mostly partial cover, which only extra
-  information (time, water vapour, ERA5, the stations themselves) can help with; the teacher should get the emissivity
-  index, the neighbouring slots and no smoothness test as inputs rather than as fixed rules.
-- Unseen stations score lower than unseen nights (POD 0.37 against 0.48), and phase B's rule barely moved them. The
+- The target is the full-count POD at FAR 0.28 on the held-out cases: 0.50 with the kept phase B labels.
+- A rule change bought +0.05. The low-BTD half of the misses is mostly partial cover, which only extra information
+  (time, water vapour, ERA5, the stations themselves) can help with; the teacher should get the emissivity index and
+  the neighbouring slots as inputs.
+- Unseen stations score lower than unseen nights (POD 0.41 against 0.57), and phase B's rule barely moved them. The
   station-trained teacher of phase C has to be judged on that part, since it is the one where fitting to the stations
   shows.
 
 ## Reproduce
+
+Phase A and B ran with the 4.0 K rule (`texture: ir108_std3`, `fog_index: btd`, `emissivity_max: null` in the
+config); the last line relabels with the kept phase B rule.
 
 ```bash
 fogseg label --overwrite                     # labels_fixed.zarr, now with the obscured class 2
@@ -250,8 +267,9 @@ fogseg dem                                   # dem_ceu.zarr, ~3 min, 405 GLO-90 
 fogseg era5                                  # era5_ceu.zarr, needs ~/.cdsapirc
 fogseg split                                 # stations/splits_2023-24.csv, once (--overwrite redraws it)
 fogseg validate --season 2023-24             # selection cases and scores, with folds and strata
-fogseg validate --season 2023-24 --open-held-out   # the held-out cases too: once per phase, logged
 fogseg diagnose                              # stations/diagnosis_2023-24.csv, selection cases only
-fogseg experiment --phase B                  # stations/experiment_B.csv, ~17 min, selection cases only
+fogseg experiment --phase B                  # stations/experiment_B.csv, ~8 min, selection cases only
+fogseg validate --season 2023-24 --open-held-out   # the held-out case table; logged in held_out_openings.csv
 fogseg experiment --phase B --held-out       # stations/experiment_B_held_out.csv and .json, once per phase
+fogseg label --overwrite                     # with the kept rule, as configs/default.yaml now sets it
 ```
