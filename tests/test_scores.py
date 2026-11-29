@@ -65,8 +65,10 @@ def test_skill_scores_of_a_perfect_and_a_random_rule():
     perfect = skill(np.array([30, 0, 0, 70]))
     random = skill(np.array([9, 21, 21, 49]))  # labels independent of the truth, 30 % fog in both
 
-    assert perfect["hss"] == 1.0 and perfect["pss"] == 1.0
-    assert np.isclose(random["hss"], 0.0) and np.isclose(random["pss"], 0.0)
+    assert perfect["hss"] == 1.0
+    assert perfect["pss"] == 1.0
+    assert np.isclose(random["hss"], 0.0)
+    assert np.isclose(random["pss"], 0.0)
 
 
 def test_skill_hss_matches_hand_value():
@@ -151,7 +153,8 @@ def test_paired_difference_sign_follows_order():
     better = np.array([[8, 2, 1, 10], [7, 3, 2, 8]])
     worse = np.array([[5, 5, 1, 10], [4, 6, 2, 8]])
     low, high = paired_difference(better, worse, "pod", 200, 0)
-    assert low > 0 and high > 0
+    assert low > 0
+    assert high > 0
 
 
 def test_score_summary_columns_follow_the_requested_intervals():
