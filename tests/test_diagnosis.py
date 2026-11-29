@@ -420,7 +420,7 @@ def test_diagnose_refuses_cases_made_from_other_labels(tmp_path):
         overwrite=True,
     )
 
-    with pytest.raises(ValueError, match="label_store changed.*fogseg validate"):
+    with pytest.raises(ValueError, match=r"label_store changed.*fogseg validate"):
         cmd_diagnose(args)
     assert not list((tmp_path / "stations").glob("diagnosis_*"))
 

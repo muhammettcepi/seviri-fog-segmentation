@@ -224,23 +224,96 @@ def cmd_stations(args: argparse.Namespace) -> None:
 HELD_OUT_LOG = "held_out_openings.csv"
 
 
+def log_held_out_opening(
+    data_dir: Path, command: str, season: str, mode: str, label_store_created: str, n_cases: int
+) -> None:
+    """Add an opening of the held-out cases to `HELD_OUT_LOG` and warn about it, with its number.
+
+    Called once the held-out cases have been scored, so an opening is on record even if writing its result fails.
+    """
+    from fogseg.provenance import append_opening, file_digest
+    from fogseg.splits import splits_path
+
+    n_openings = append_opening(
+        data_dir / HELD_OUT_LOG,
+        command=command,
+        season=season,
+        mode=mode,
+        label_store_created=label_store_created,
+        split=file_digest(splits_path(data_dir, season)),
+        held_out_cases=n_cases,
+    )
+    log.warning(
+        "Opened %d held-out cases of season %s (%s): opening %d listed in %s",
+        n_cases,
+        season,
+        command,
+        n_openings,
+        data_dir / HELD_OUT_LOG,
+    )
+
+
+def split_off_held_out(
+    cases: pd.DataFrame, splits: pd.DataFrame, cfg: dict, season: str, open_held_out: bool
+) -> tuple[pd.DataFrame, str, int]:
+    """The cases with their folds, the held-out ones left out unless opened; the held-out state and count.
+
+    Held-out cases stay out of the tables unless they are opened on purpose, which is logged. One case per scene
+    and pixel is kept first, so a METAR and a SYNOP report at one pixel land in one set, the same one whether the
+    held-out cases are opened or not.
+    """
+    from fogseg.splits import assign_folds, held_out_part
+    from fogseg.validation import deduplicate, season_start
+
+    stations_cfg = cfg["stations"]
+    cases = assign_folds(deduplicate(cases), splits, season_start(cfg, season), stations_cfg)
+    is_held_out = held_out_part(cases, stations_cfg["n_folds"]) != "selection"
+    n_held_out = int(is_held_out.sum())
+    if open_held_out:
+        return cases, "opened", n_held_out
+    log.info(
+        "%d held-out cases are left out of the tables; open them once per phase with --open-held-out",
+        n_held_out,
+    )
+    return cases[~is_held_out].reset_index(drop=True), "left out", n_held_out
+
+
+def log_validate_scores(scores: pd.DataFrame, season: str, mode: str, held_out_state: str) -> None:
+    """Log the main scores of the cases in the tables, and the held-out ones when they were opened."""
+    main = scores[scores["view"] == "main"].iloc[0]
+    scope = "selection cases" if held_out_state == "left out" else "cases"
+    log.info(
+        "Season %s, %s labels, %d %s: POD %.3f, FAR %.3f, CSI %.3f, bias %.3f",
+        season,
+        mode,
+        main["n_cases"],
+        scope,
+        main["pod"],
+        main["far"],
+        main["csi"],
+        main["bias"],
+    )
+    log.info("Full count, these %s: POD %.3f, FAR %.3f", scope, main["pod_full"], main["far_full"])
+    if held_out_state == "opened":
+        held_out = scores[(scores["view"] == "split") & (scores["group"] == "held_out")].iloc[0]
+        log.info("Full count, held-out cases: POD %.3f, FAR %.3f", held_out["pod_full"], held_out["far_full"])
+
+
 def cmd_validate(args: argparse.Namespace) -> None:
     import xarray as xr
 
     from fogseg.dem import read_dem
     from fogseg.dynamic_threshold import DynamicParams
     from fogseg.label_store import label_store_path, stored_params
-    from fogseg.provenance import append_opening, file_digest, input_record, write_record
-    from fogseg.splits import assign_folds, held_out_part, read_splits, split_parameters, splits_path
+    from fogseg.provenance import input_record, write_record
+    from fogseg.splits import read_splits, split_parameters, splits_path
     from fogseg.validation import (
         check_season_allowed,
-        deduplicate,
         observation_paths,
         read_observations,
         score_table,
         season_cases,
         season_days,
-        season_start,
     )
 
     cfg = load_config(args.config)
@@ -280,23 +353,12 @@ def cmd_validate(args: argparse.Namespace) -> None:
             ", ".join(str(path) for path in observation_paths(data_dir)),
         )
 
-    # Held-out cases stay out of the tables unless they are opened on purpose, which is logged
     suffix, held_out_state, n_held_out = "", "no split", 0
     if split_path is not None:
-        # One case per scene and pixel before the held-out cases go: a METAR and a SYNOP report at one pixel
-        # then land in one set, the same one whether the held-out cases are opened or not
-        cases = assign_folds(deduplicate(cases), splits, season_start(cfg, args.season), stations_cfg)
-        is_held_out = held_out_part(cases, stations_cfg["n_folds"]) != "selection"
-        n_held_out = int(is_held_out.sum())
-        if args.open_held_out:
-            suffix, held_out_state = "_with_held_out", "opened"
-        else:
-            held_out_state = "left out"
-            cases = cases[~is_held_out].reset_index(drop=True)
-            log.info(
-                "%d held-out cases are left out of the tables; open them once per phase with --open-held-out",
-                n_held_out,
-            )
+        cases, held_out_state, n_held_out = split_off_held_out(
+            cases, splits, cfg, args.season, args.open_held_out
+        )
+        suffix = "_with_held_out" if held_out_state == "opened" else ""
 
     scores = score_table(cases, stations_cfg, stations_cfg["bootstrap_samples"], stations_cfg["seed"])
     cases_path = data_dir / f"cases_{mode}_{args.season}{suffix}.csv"
@@ -311,38 +373,10 @@ def cmd_validate(args: argparse.Namespace) -> None:
         held_out=held_out_state,
     )
 
-    main = scores[scores["view"] == "main"].iloc[0]
-    scope = "selection cases" if held_out_state == "left out" else "cases"
-    log.info(
-        "Season %s, %s labels, %d %s: POD %.3f, FAR %.3f, CSI %.3f, bias %.3f",
-        args.season,
-        mode,
-        main["n_cases"],
-        scope,
-        main["pod"],
-        main["far"],
-        main["csi"],
-        main["bias"],
-    )
-    log.info("Full count, these %s: POD %.3f, FAR %.3f", scope, main["pod_full"], main["far_full"])
+    log_validate_scores(scores, args.season, mode, held_out_state)
     if held_out_state == "opened":
-        held_out = scores[(scores["view"] == "split") & (scores["group"] == "held_out")].iloc[0]
-        log.info("Full count, held-out cases: POD %.3f, FAR %.3f", held_out["pod_full"], held_out["far_full"])
-        n_openings = append_opening(
-            data_dir / HELD_OUT_LOG,
-            command="validate --open-held-out",
-            season=args.season,
-            mode=mode,
-            label_store_created=label_store_created,
-            split=file_digest(split_path),
-            held_out_cases=n_held_out,
-        )
-        log.warning(
-            "Opened the %d held-out cases of season %s: opening %d listed in %s",
-            n_held_out,
-            args.season,
-            n_openings,
-            data_dir / HELD_OUT_LOG,
+        log_held_out_opening(
+            data_dir, "validate --open-held-out", args.season, mode, label_store_created, n_held_out
         )
     log.info("Wrote %s and %s", cases_path, scores_path)
 
@@ -536,8 +570,6 @@ def cmd_held_out(args: argparse.Namespace) -> None:
         winner,
     )
     from fogseg.labels import LabelParams
-    from fogseg.provenance import append_opening, file_digest
-    from fogseg.splits import splits_path
     from fogseg.validation import season_start
 
     cfg = load_config(args.config)
@@ -568,18 +600,13 @@ def cmd_held_out(args: argparse.Namespace) -> None:
             data, selection, held_out, params, (best, options), stations_cfg, season_start(cfg, season)
         )
     record = decision_record(decision, params, options)
-    # The held-out cases have now been scored: on record even if writing the result fails below
-    n_openings = append_opening(
-        data_dir / HELD_OUT_LOG,
-        command="experiment --phase B --held-out",
-        season=season,
-        mode=labels_cfg["mode"],
-        label_store_created="relabelled from the dataset",
-        split=file_digest(splits_path(data_dir, season)),
-        held_out_cases=len(held_out),
-    )
-    log.warning(
-        "Opened the held-out cases for winner %s: opening %d listed in %s", best, n_openings, HELD_OUT_LOG
+    log_held_out_opening(
+        data_dir,
+        "experiment --phase B --held-out",
+        season,
+        labels_cfg["mode"],
+        "relabelled from the dataset",
+        len(held_out),
     )
 
     log.info("Held-out baseline: %s at %g", params.fog_index, record["baseline_threshold"])
@@ -743,8 +770,6 @@ def cmd_teacher_held_out(args: argparse.Namespace) -> None:
     from fogseg.experiment import RULE_MODE, check_same_config, experiment_cases
     from fogseg.features import open_era5, read_static
     from fogseg.labels import LabelParams
-    from fogseg.provenance import append_opening, file_digest
-    from fogseg.splits import splits_path
     from fogseg.teacher import TeacherParams, load_teacher, teacher_held_out, teacher_record
     from fogseg.validation import season_start
 
@@ -794,18 +819,13 @@ def cmd_teacher_held_out(args: argparse.Namespace) -> None:
             static,
             era5_store,
         )
-    # The held-out cases have now been scored: on record even if writing the result fails below
-    n_openings = append_opening(
-        data_dir / HELD_OUT_LOG,
-        command="teacher --held-out",
-        season=season,
-        mode=labels_cfg["mode"],
-        label_store_created="teacher and rule relabelled from the dataset",
-        split=file_digest(splits_path(data_dir, season)),
-        held_out_cases=len(held_out),
-    )
-    log.warning(
-        "Opened the held-out cases for the teacher: opening %d listed in %s", n_openings, HELD_OUT_LOG
+    log_held_out_opening(
+        data_dir,
+        "teacher --held-out",
+        season,
+        labels_cfg["mode"],
+        "teacher and rule relabelled from the dataset",
+        len(held_out),
     )
 
     record = {
@@ -1173,17 +1193,39 @@ def held_out_metrics(table: pd.DataFrame, comparisons: dict[str, dict]) -> dict[
     return metrics
 
 
+def check_held_out_rule_table(cfg: dict, season: str, data_dir: Path, held_out: pd.DataFrame) -> None:
+    """The rule's labels come from the held-out case table, so it must be the one of the current fixed store."""
+    import json
+
+    import xarray as xr
+
+    from fogseg.experiment import RULE_MODE
+    from fogseg.label_store import label_store_path
+    from fogseg.provenance import input_record, record_path
+
+    if "label" not in held_out:
+        raise ValueError("The case table has no rule label; run `fogseg validate` again")
+    table_path = data_dir / f"cases_{RULE_MODE}_{season}_with_held_out.csv"
+    with xr.open_zarr(
+        label_store_path(Path(cfg["labels"]["output_dir"]), RULE_MODE), consolidated=False
+    ) as rule:
+        rule_store = input_record(dict(rule.attrs), None, [])["label_store"]
+    recorded = json.loads(record_path(table_path).read_text(encoding="utf-8"))["inputs"]["label_store"]
+    if recorded != rule_store:
+        raise ValueError(
+            f"{table_path} was made from another fixed label store; run "
+            f"`fogseg validate --season {season} --labels {RULE_MODE} --open-held-out` again"
+        )
+
+
 def cmd_evaluate(args: argparse.Namespace) -> None:
     import json
 
     import pandas as pd
     import xarray as xr
 
-    from fogseg.experiment import RULE_MODE, check_split, experiment_cases
+    from fogseg.experiment import check_split, experiment_cases
     from fogseg.label_store import check_labels_match, label_store_path
-    from fogseg.provenance import append_opening, file_digest, input_record
-    from fogseg.provenance import record_path as record_path_of
-    from fogseg.splits import splits_path
     from fogseg.teacher import file_sha256
     from fogseg.tracking import MlflowTracker
     from fogseg.unet_eval import NOTE, comparison, differing_sources, held_out_table, labels_at_cases
@@ -1201,25 +1243,10 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
     model_path, predictions_path = Path(unet_params.model_path), Path(unet_params.predictions_path)
     teacher_path = label_store_path(Path(cfg["labels"]["output_dir"]), "teacher")
 
-    # The rule's labels come from the held-out case table, so it must be the one of the current fixed store
     selection, held_out = experiment_cases(cfg, season, with_held_out=True)
     n_folds = stations_cfg["n_folds"]
     check_split(selection, held_out, n_folds)
-    if "label" not in held_out:
-        raise ValueError("The case table has no rule label; run `fogseg validate` again")
-    held_out_table_path = data_dir / f"cases_{RULE_MODE}_{season}_with_held_out.csv"
-    with xr.open_zarr(
-        label_store_path(Path(cfg["labels"]["output_dir"]), RULE_MODE), consolidated=False
-    ) as rule:
-        rule_store = input_record(dict(rule.attrs), None, [])["label_store"]
-    recorded_rule = json.loads(record_path_of(held_out_table_path).read_text(encoding="utf-8"))["inputs"][
-        "label_store"
-    ]
-    if recorded_rule != rule_store:
-        raise ValueError(
-            f"{held_out_table_path} was made from another fixed label store; run "
-            f"`fogseg validate --season {season} --labels {RULE_MODE} --open-held-out` again"
-        )
+    check_held_out_rule_table(cfg, season, data_dir, held_out)
 
     model_sha256 = file_sha256(model_path)
     with (
@@ -1242,17 +1269,9 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
         f"unet_vs_{reference}": comparison(held_out, sources, "unet", reference, stations_cfg, start)
         for reference in ("teacher", "rule")
     }
-    # The held-out cases have now been scored: on record even if writing the result fails below
-    n_openings = append_opening(
-        data_dir / HELD_OUT_LOG,
-        command="evaluate",
-        season=season,
-        mode=labels_cfg["mode"],
-        label_store_created=str(teacher_created),
-        split=file_digest(splits_path(data_dir, season)),
-        held_out_cases=len(held_out),
+    log_held_out_opening(
+        data_dir, "evaluate", season, cfg["labels"]["mode"], str(teacher_created), len(held_out)
     )
-    log.warning("Opened the held-out cases for the U-Net: opening %d listed in %s", n_openings, HELD_OUT_LOG)
     phase_c_path = data_dir / "teacher_held_out.csv"
     if phase_c_path.exists():
         for name in differing_sources(table, pd.read_csv(phase_c_path)):

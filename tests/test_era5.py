@@ -185,7 +185,8 @@ def test_download_months_downloads_again_when_the_file_lacks_part_of_the_request
     with caplog.at_level(logging.INFO, logger="fogseg"):
         assert download_months([("2023-11", request)], tmp_path, retrieve) == []
     assert (tmp_path / "era5_2023-11.nc").read_text() == "new"
-    assert gap in caplog.text and "downloading again" in caplog.text
+    assert gap in caplog.text
+    assert "downloading again" in caplog.text
 
 
 def test_missing_from_file_names_an_unreadable_file(tmp_path):

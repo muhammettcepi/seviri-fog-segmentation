@@ -178,7 +178,8 @@ def test_ceiling_range_bounds_the_ceiling(layers, low, high):
 
 def test_ceiling_range_without_cloud_information_is_unknown():
     low, high = ceiling_range_m("EDDF 010050Z 22005KT 9999 05/02 Q1020")
-    assert math.isnan(low) and math.isnan(high)
+    assert math.isnan(low)
+    assert math.isnan(high)
 
 
 def test_a_layer_of_unknown_amount_above_the_ceiling_does_not_hide_it():

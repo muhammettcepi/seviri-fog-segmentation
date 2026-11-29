@@ -65,8 +65,10 @@ def test_skill_scores_of_a_perfect_and_a_random_rule():
     perfect = skill(np.array([30, 0, 0, 70]))
     random = skill(np.array([9, 21, 21, 49]))  # labels independent of the truth, 30 % fog in both
 
-    assert perfect["hss"] == 1.0 and perfect["pss"] == 1.0
-    assert np.isclose(random["hss"], 0.0) and np.isclose(random["pss"], 0.0)
+    assert perfect["hss"] == 1.0
+    assert perfect["pss"] == 1.0
+    assert np.isclose(random["hss"], 0.0)
+    assert np.isclose(random["pss"], 0.0)
 
 
 def test_skill_hss_matches_hand_value():

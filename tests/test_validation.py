@@ -845,7 +845,8 @@ def test_validate_leaves_the_held_out_cases_out_by_default(tmp_path, caplog):
     assert pd.read_csv(data_dir / "cases_fixed_2023-24.csv").empty
     scores = pd.read_csv(data_dir / "scores_fixed_2023-24.csv")
     assert scores.loc[scores["view"] == "split", "group"].tolist() == ["selection"]
-    assert "2 held-out cases are left out" in caplog.text and "--open-held-out" in caplog.text
+    assert "2 held-out cases are left out" in caplog.text
+    assert "--open-held-out" in caplog.text
     assert "Full count, held-out" not in caplog.text
     assert not (data_dir / "held_out_openings.csv").exists()
     assert not list(data_dir.glob("*_with_held_out.csv"))
@@ -863,7 +864,8 @@ def test_validate_opens_the_held_out_cases_on_request_and_logs_each_opening(tmp_
     data_dir = tmp_path / "stations"
     cases = pd.read_csv(data_dir / "cases_fixed_2023-24_with_held_out.csv")
     scores = pd.read_csv(data_dir / "scores_fixed_2023-24_with_held_out.csv")
-    assert len(cases) == 2 and cases["night_fold"].eq(5).all()
+    assert len(cases) == 2
+    assert cases["night_fold"].eq(5).all()
     assert "held_out" in scores.loc[scores["view"] == "split", "group"].tolist()
     assert "Full count, held-out cases" in caplog.text
     openings = pd.read_csv(data_dir / "held_out_openings.csv")
@@ -956,7 +958,8 @@ def test_validate_adds_the_folds_in_the_tuning_season(tmp_path):
     cmd_validate(args)
 
     cases = pd.read_csv(tmp_path / "stations" / "cases_fixed_2023-24.csv")
-    assert cases["night_fold"].eq(1).all() and cases["station_fold"].eq(1).all()
+    assert cases["night_fold"].eq(1).all()
+    assert cases["station_fold"].eq(1).all()
 
 
 def test_validate_adds_no_folds_outside_the_tuning_season(tmp_path, caplog):

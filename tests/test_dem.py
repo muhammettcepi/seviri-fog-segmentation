@@ -200,7 +200,8 @@ def test_build_dem_store_leaves_no_store_when_writing_fails(tmp_path, monkeypatc
             make_grid([0.1, 0.4], [60.1, 60.4]), tmp_path / "raw", out_path, lambda url, path: False
         )
 
-    assert not out_path.exists() and not (tmp_path / "dem.zarr.part").exists()
+    assert not out_path.exists()
+    assert not (tmp_path / "dem.zarr.part").exists()
 
 
 def test_read_dem_returns_the_store(tmp_path, tile_file):
