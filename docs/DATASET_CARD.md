@@ -229,6 +229,14 @@ held-out set of nights and stations, and with the **full count**, in which an ig
 miss. By that count the fixed 4.0 K labels have POD 0.45 and FAR 0.28 on the held-out cases (0.40 and 0.28 on all
 cases).
 
+The `labels` section also has options for other versions of the rule: `texture` (the smoothness test, or none),
+`fog_index` (the BTD or the 3.9 µm emissivity index), `split_window` (`fixed` or the KMA line) and `temporal_relax`
+(a near miss next to fog in the slot before or after becomes fog). Their code defaults give the rule above. The best
+combination, no smoothness test and the emissivity index at 0.81, gained 0.047 POD at a lower FAR on the held-out
+cases (POD 0.50 against 0.45, FAR 0.27 against 0.28; 95 % interval of the gain +0.004 to +0.080), so it was kept:
+`configs/default.yaml` sets `texture: none`, `fog_index: emissivity` and `emissivity_max: 0.81`, and the fixed label
+store is made with it. The statistics above describe the 4.0 K rule.
+
 ### Limitations
 
 - **Weak labels are not ground truth.** They come from a rule on satellite data. Against stations they
@@ -294,4 +302,5 @@ fogseg era5                  # era5_ceu.zarr (needs ~/.cdsapirc)
 fogseg split                 # held-out nights and stations of the training season, once
 fogseg validate --season 2023-24   # selection cases; add --open-held-out to score the held-out set (logged)
 fogseg diagnose              # why visible fog is missed, selection cases only
+fogseg experiment --phase B  # label variants, cross-validated on the selection cases
 ```
