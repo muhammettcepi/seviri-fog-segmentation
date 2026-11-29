@@ -100,7 +100,8 @@ Zarr store per mode, next to the dataset: `labels_fixed.zarr`, `labels_dynamic.z
 ([below](#teacher-labels-the-configured-labels)) (folder
 `labels.output_dir` in [`configs/default.yaml`](../configs/default.yaml)). They have the same
 `time`, `y` and `x` as the dataset, so `xr.merge([dataset, labels])` lines them up. The configured mode
-is `teacher`; `labels_fixed.zarr`, made by the rule described next, is the fallback and benchmark.
+is `teacher`; `labels_fixed.zarr`, made by the rule described next, is the fallback and benchmark, and the
+rule's stages (`diagnose`, `experiment`, `teacher`) always study it.
 
 | Value | Meaning |
 |---|---|
@@ -241,8 +242,8 @@ store is made with it. The statistics above describe the 4.0 K rule.
 ### Teacher labels (the configured labels)
 
 `fogseg label --mode teacher` writes a third store, `labels_teacher.zarr`, with a per-pixel classifier trained on the
-station truth instead of a rule. **These are the configured labels** (`labels.mode: teacher`), kept as a stated
-exception to the keep rule (see below). The store has `label`, with the same values as above, and one more variable:
+station truth instead of a rule. **These are the configured labels** (`labels.mode: teacher`) and the U-Net's training
+labels, kept as a stated exception to the keep rule (see below). The store has `label`, with the same values as above, and one more variable:
 
 | Variable | Dimensions | Content |
 |---|---|---|
@@ -276,6 +277,24 @@ Share of all pixels, 608 scenes:
 | `labels_teacher` (configured) | 0.222 | 0.276 | 0.394 | 0.108 | 0.555 |
 
 The obscured share is the same by construction.
+
+### U-Net predictions
+
+`fogseg predict` writes `predictions_unet.zarr` (path `unet.predictions_path`) in the layout of the teacher store:
+`label` and `fog_probability`, as above, plus `fog_fraction`, `ignore_fraction` and `obscured_fraction`. It holds the
+304 scenes of the training season only; the test season needs `--final`. `label` is `1` where the U-Net's p is at or
+above p* = 0.40, `0` below, `255` at untrusted pixels and `2` where the rule says obscured. There is no ignore band. The
+store attributes hold the setting, p*, the model path and its sha256, the torch version and the label options. `fogseg
+evaluate` refuses a store that was not made by the current model file. The model, its training and its scores are in
+[`docs/notes/unet.md`](notes/unet.md).
+
+Share of all pixels, the 304 scenes of 2023-24:
+
+| Store | 0 | 1 | 2 | 255 | Fog among decided |
+|---|---|---|---|---|---|
+| `labels_fixed` | 0.285 | 0.105 | 0.464 | 0.146 | 0.270 |
+| `labels_teacher` | 0.260 | 0.172 | 0.464 | 0.105 | 0.398 |
+| `predictions_unet` | 0.300 | 0.202 | 0.464 | 0.034 | 0.402 |
 
 ### Limitations
 
@@ -343,6 +362,9 @@ fogseg split                 # held-out nights and stations of the training seas
 fogseg validate --season 2023-24   # selection cases; add --open-held-out to score the held-out set (logged)
 fogseg diagnose              # why visible fog is missed, selection cases only
 fogseg experiment --phase B  # label variants, cross-validated on the selection cases
-fogseg teacher               # phase C (with mode: fixed): the station-trained model, processed/teacher.joblib
+fogseg teacher               # phase C: the station-trained model, processed/teacher.joblib
 fogseg label --mode teacher  # labels_teacher.zarr, the configured labels, ~2.5 min
+fogseg train                 # the U-Net, processed/unet.pt (needs pip install -e ".[model]")
+fogseg predict               # predictions_unet.zarr, training season
+fogseg evaluate              # the held-out comparison, once
 ```

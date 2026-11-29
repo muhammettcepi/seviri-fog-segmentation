@@ -35,7 +35,8 @@ time:
 labels:
   # fixed | dynamic | teacher. teacher: the station-trained classifier of phase C, kept as a stated exception to
   # the keep rule (held-out POD 0.87 against 0.50, FAR 0.29 against 0.27, the FAR difference not significant), see
-  # docs/notes/better_labels.md; labels_fixed.zarr (the rule below) stays as the fallback and benchmark
+  # docs/notes/better_labels.md; labels_fixed.zarr (the rule below) stays as the fallback and benchmark; diagnose,
+  # experiment and teacher always study the fixed rule
   mode: teacher
   output_dir: "/mnt/d/fogseg-data/processed"
   figures_dir: "/mnt/d/fogseg-data/figures/inspect"
@@ -116,3 +117,20 @@ teacher:
   idw_length_km: [25, 50, 100]
   feature_groups: [bt, differences, texture, geometry, terrain, time, rule, era5]
   probability_grid: [0.10, 0.90, 0.01]   # start, stop (included), step
+
+# U-Net trained on the dense teacher labels (`fogseg train`), tracked with MLflow
+unet:
+  model_path: "/mnt/d/fogseg-data/processed/unet.pt"
+  predictions_path: "/mnt/d/fogseg-data/processed/predictions_unet.zarr"
+  tracking_uri: "sqlite:////mnt/d/fogseg-data/mlflow/mlflow.db"
+  artifact_dir: "/mnt/d/fogseg-data/mlflow/artifacts"
+  experiment: "fogseg-unet"
+  base_channels: 16
+  depth: 4
+  epochs: 40
+  batch_size: 4
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  point_weights: [0.25, 1.0]
+  probability_grid: [0.10, 0.90, 0.01]
+  device: auto          # cuda if available, else cpu

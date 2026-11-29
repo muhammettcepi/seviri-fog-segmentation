@@ -382,9 +382,10 @@ obscured share is identical by construction.
 ## What this means next
 
 - The configured labels are the teacher's: held-out POD 0.87 at FAR 0.29, against 0.50 at 0.27 for the rule.
-- `fogseg experiment` and `fogseg teacher` read the case table of `labels.mode`; to rerun phase B or C, set
-  `mode: fixed` first, since both compare against the rule. `fogseg diagnose` and `fogseg tune` refuse any rule but
-  the default.
+- The rule stages (`diagnose`, `experiment`, `teacher`) always study the fixed rule: they read the case table and the
+  store of `labels_fixed`, whatever `labels.mode` is, and refuse only the dynamic mode. With `mode: teacher` set,
+  `fogseg validate --labels fixed` writes their case table. `fogseg diagnose` and `fogseg tune` still refuse any rule
+  but the default.
 - The correction's best length scale is the edge of its grid, and it adds nothing on the held-out set.
 - A U-Net trained on `labels_teacher.zarr` learns from labels that find most of the visible fog; the 2024-25 season
   is the one independent test left.
