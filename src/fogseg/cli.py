@@ -121,6 +121,71 @@ def cmd_label(args: argparse.Namespace) -> None:
     log.info("Mean fog fraction over scenes with decided pixels: %.4f", mean_fog_fraction)
 
 
+def cmd_dem(args: argparse.Namespace) -> None:
+    import xarray as xr
+
+    from fogseg.dem import build_dem_store, http_fetch
+
+    cfg = load_config(args.config)
+    out_path = Path(cfg["dem"]["out_path"])
+    if out_path.exists() and not args.overwrite:
+        raise FileExistsError(f"{out_path} exists; use --overwrite to rebuild it")
+
+    started = time.time()
+    with xr.open_zarr(cfg["data"]["processed_path"], consolidated=False) as data:
+        build_dem_store(data, Path(cfg["dem"]["raw_dir"]), out_path, http_fetch)
+    log.info("Wrote the DEM to %s in %.0f s", out_path, time.time() - started)
+
+
+def cmd_era5(args: argparse.Namespace) -> None:
+    import xarray as xr
+
+    from fogseg.era5 import (
+        build_era5_store,
+        download_months,
+        era5_area,
+        has_cds_credentials,
+        month_requests,
+    )
+
+    cfg = load_config(args.config)
+    era5_cfg = cfg["era5"]
+    out_path = Path(era5_cfg["out_path"])
+    if out_path.exists() and not args.overwrite:
+        raise FileExistsError(f"{out_path} exists; use --overwrite to rebuild it")
+    if not has_cds_credentials():
+        raise SystemExit(
+            "No CDS key found. Create an account and put your key in ~/.cdsapirc as described at "
+            "https://cds.climate.copernicus.eu/how-to-api"
+        )
+
+    import cdsapi
+
+    client = cdsapi.Client()
+
+    def retrieve(request: dict, path: Path) -> None:
+        client.retrieve("reanalysis-era5-single-levels", request, str(path))
+
+    started = time.time()
+    raw_dir = Path(era5_cfg["raw_dir"])
+    with xr.open_zarr(cfg["data"]["processed_path"], consolidated=False) as data:
+        times = data["time"].values
+        lon, lat, y, x = (data[name].values for name in ("lon", "lat", "y", "x"))
+
+    requests = month_requests(times, era5_area(lon, lat), era5_cfg["variables"])
+    failed = download_months(requests, raw_dir, retrieve)
+    if failed:
+        log.error(
+            "%d of %d months failed: %s. No store written; run `fogseg era5` again (cached months are kept)",
+            len(failed),
+            len(requests),
+            failed,
+        )
+        return
+    build_era5_store(times, lon, lat, y, x, raw_dir, out_path)
+    log.info("Wrote ERA5 to %s in %.0f s", out_path, time.time() - started)
+
+
 def cmd_stations(args: argparse.Namespace) -> None:
     import xarray as xr
 
@@ -145,26 +210,46 @@ def cmd_stations(args: argparse.Namespace) -> None:
         )
 
 
+HELD_OUT_LOG = "held_out_openings.csv"
+
+
 def cmd_validate(args: argparse.Namespace) -> None:
     import xarray as xr
 
+    from fogseg.dem import read_dem
     from fogseg.dynamic_threshold import DynamicParams
     from fogseg.label_store import label_store_path, stored_params
+    from fogseg.provenance import append_opening, file_digest, input_record, write_record
+    from fogseg.splits import assign_folds, held_out_part, read_splits, split_parameters, splits_path
     from fogseg.validation import (
         check_season_allowed,
+        deduplicate,
         observation_paths,
         read_observations,
         score_table,
         season_cases,
+        season_days,
+        season_start,
     )
 
     cfg = load_config(args.config)
     labels_cfg, stations_cfg = cfg["labels"], cfg["stations"]
     mode = args.labels or labels_cfg["mode"]
     check_season_allowed(cfg, args.season, args.final)
+    is_tune_season = args.season == stations_cfg["tune_season"]
+    if args.open_held_out and not is_tune_season:
+        raise ValueError(
+            "--open-held-out applies to the tuning season only; the test season has no held-out fold"
+        )
 
     data_dir = Path(stations_cfg["data_dir"])
+    # The tuning season needs its split before anything is scored: it alone says which cases are held out
+    split_path = splits_path(data_dir, args.season) if is_tune_season else None
+    if split_path is not None:
+        expected = split_parameters(stations_cfg, args.season, *season_days(cfg, args.season))
+        splits = read_splits(split_path, expected)
     observations = read_observations(data_dir)
+    dem = read_dem(Path(cfg["dem"]["out_path"]))
 
     store_path = label_store_path(Path(labels_cfg["output_dir"]), mode)
     with (
@@ -173,7 +258,9 @@ def cmd_validate(args: argparse.Namespace) -> None:
     ):
         # The hidden test must use the thresholds the labels were made with, even after a config edit.
         params, _ = stored_params(labels.attrs, DynamicParams.from_config(labels_cfg["dynamic"]))
-        cases = season_cases(data, labels, observations, cfg, args.season, params)
+        cases = season_cases(data, labels, observations, cfg, args.season, params, dem)
+        label_store_attrs = dict(labels.attrs)
+    label_store_created = label_store_attrs.get("created", "unknown")
 
     if cases.empty:
         log.warning(
@@ -182,26 +269,170 @@ def cmd_validate(args: argparse.Namespace) -> None:
             ", ".join(str(path) for path in observation_paths(data_dir)),
         )
 
-    scores = score_table(
-        cases, stations_cfg["lat_bands"], stations_cfg["bootstrap_samples"], stations_cfg["seed"]
-    )
-    cases_path = data_dir / f"cases_{mode}_{args.season}.csv"
-    scores_path = data_dir / f"scores_{mode}_{args.season}.csv"
+    # Held-out cases stay out of the tables unless they are opened on purpose, which is logged
+    suffix, held_out_state, n_held_out = "", "no split", 0
+    if split_path is not None:
+        # One case per scene and pixel before the held-out cases go: a METAR and a SYNOP report at one pixel
+        # then land in one set, the same one whether the held-out cases are opened or not
+        cases = assign_folds(deduplicate(cases), splits, season_start(cfg, args.season), stations_cfg)
+        is_held_out = held_out_part(cases, stations_cfg["n_folds"]) != "selection"
+        n_held_out = int(is_held_out.sum())
+        if args.open_held_out:
+            suffix, held_out_state = "_with_held_out", "opened"
+        else:
+            held_out_state = "left out"
+            cases = cases[~is_held_out].reset_index(drop=True)
+            log.info(
+                "%d held-out cases are left out of the tables; open them once per phase with --open-held-out",
+                n_held_out,
+            )
+
+    scores = score_table(cases, stations_cfg, stations_cfg["bootstrap_samples"], stations_cfg["seed"])
+    cases_path = data_dir / f"cases_{mode}_{args.season}{suffix}.csv"
+    scores_path = data_dir / f"scores_{mode}_{args.season}{suffix}.csv"
     cases.to_csv(cases_path, index=False)
     scores.to_csv(scores_path, index=False)
+    write_record(
+        cases_path,
+        input_record(label_store_attrs, split_path, observation_paths(data_dir)),
+        label_store=str(store_path),
+        season=args.season,
+        held_out=held_out_state,
+    )
 
     main = scores[scores["view"] == "main"].iloc[0]
+    scope = "selection cases" if held_out_state == "left out" else "cases"
     log.info(
-        "Season %s, %s labels, %d cases: POD %.3f, FAR %.3f, CSI %.3f, bias %.3f",
+        "Season %s, %s labels, %d %s: POD %.3f, FAR %.3f, CSI %.3f, bias %.3f",
         args.season,
         mode,
         main["n_cases"],
+        scope,
         main["pod"],
         main["far"],
         main["csi"],
         main["bias"],
     )
+    log.info("Full count, these %s: POD %.3f, FAR %.3f", scope, main["pod_full"], main["far_full"])
+    if held_out_state == "opened":
+        held_out = scores[(scores["view"] == "split") & (scores["group"] == "held_out")].iloc[0]
+        log.info("Full count, held-out cases: POD %.3f, FAR %.3f", held_out["pod_full"], held_out["far_full"])
+        n_openings = append_opening(
+            data_dir / HELD_OUT_LOG,
+            command="validate --open-held-out",
+            season=args.season,
+            mode=mode,
+            label_store_created=label_store_created,
+            split=file_digest(split_path),
+            held_out_cases=n_held_out,
+        )
+        log.warning(
+            "Opened the %d held-out cases of season %s: opening %d listed in %s",
+            n_held_out,
+            args.season,
+            n_openings,
+            data_dir / HELD_OUT_LOG,
+        )
     log.info("Wrote %s and %s", cases_path, scores_path)
+
+
+def require_tune_season(stations_cfg: dict, season: str, verb: str) -> None:
+    """Refuse every season but the tuning season, so the test season stays unseen."""
+    if season != stations_cfg["tune_season"]:
+        raise PermissionError(
+            f"Season {season} is not the tuning season {stations_cfg['tune_season']}; only that season is {verb}"
+        )
+
+
+def cmd_split(args: argparse.Namespace) -> None:
+    import xarray as xr
+
+    from fogseg.splits import grid_cells, make_splits, split_parameters, splits_path, write_splits
+    from fogseg.validation import season_days
+
+    cfg = load_config(args.config)
+    stations_cfg = cfg["stations"]
+    season = args.season or stations_cfg["tune_season"]
+    require_tune_season(stations_cfg, season, "split")
+
+    out_path = splits_path(Path(stations_cfg["data_dir"]), season)
+    if out_path.exists() and not args.overwrite:
+        raise FileExistsError(f"{out_path} exists and fixes the folds; use --overwrite to redraw them")
+
+    # The cells cover the real pixel grid, which reaches well beyond the region bbox in the east
+    with xr.open_zarr(cfg["data"]["processed_path"], consolidated=False) as data:
+        cells = grid_cells(data["lon"].values, data["lat"].values, stations_cfg["station_cell_deg"])
+    first_day, last_day = season_days(cfg, season)
+    splits = make_splits(first_day, last_day, cells, stations_cfg)
+    write_splits(out_path, splits, split_parameters(stations_cfg, season, first_day, last_day))
+    log.info("Wrote %d night blocks and station cells to %s", len(splits), out_path)
+
+
+def cmd_diagnose(args: argparse.Namespace) -> None:
+    from contextlib import ExitStack
+
+    import xarray as xr
+
+    from fogseg.diagnosis import case_features, check_fixed_mode, diagnosis_table, read_selection_cases
+    from fogseg.label_store import check_labels_match, label_store_path
+    from fogseg.labels import LabelParams
+    from fogseg.provenance import check_record, input_record
+    from fogseg.splits import split_parameters, splits_path
+    from fogseg.validation import observation_paths, season_days, season_start
+
+    cfg = load_config(args.config)
+    labels_cfg, stations_cfg = cfg["labels"], cfg["stations"]
+    season = args.season or stations_cfg["tune_season"]
+    require_tune_season(stations_cfg, season, "diagnosed")
+
+    mode = labels_cfg["mode"]
+    check_fixed_mode(mode)
+    data_dir = Path(stations_cfg["data_dir"])
+    cases_path = data_dir / f"cases_{mode}_{season}.csv"
+    split_path = splits_path(data_dir, season)
+
+    era5_path = Path(cfg["era5"]["out_path"])
+    if not era5_path.exists():
+        log.warning("%s is missing; the ERA5 columns stay empty", era5_path)
+    with ExitStack() as stack:
+        data = stack.enter_context(xr.open_zarr(cfg["data"]["processed_path"], consolidated=False))
+        labels = stack.enter_context(
+            xr.open_zarr(label_store_path(Path(labels_cfg["output_dir"]), mode), consolidated=False)
+        )
+        era5 = (
+            stack.enter_context(xr.open_zarr(era5_path, consolidated=False)) if era5_path.exists() else None
+        )
+        check_labels_match(data, labels)
+        cases = read_selection_cases(
+            cases_path,
+            split_path,
+            split_parameters(stations_cfg, season, *season_days(cfg, season)),
+            season_start(cfg, season),
+            stations_cfg,
+        )
+        # The case labels come from the table and the other slots from the store: both must be the same labels
+        current = input_record(dict(labels.attrs), split_path, observation_paths(data_dir))
+        check_record(cases_path, current, f"fogseg validate --season {season}")
+        cases = case_features(data, labels, era5, cases)
+        params = LabelParams.from_config(labels.attrs)
+
+    table = diagnosis_table(cases, params)
+    out_path = data_dir / f"diagnosis_{season}.csv"
+    table.to_csv(out_path, index=False)
+
+    first_causes = table[table["section"] == "first_cause"]
+    shares = first_causes[first_causes["statistic"] == "share"]
+    n_missed = int(first_causes.loc[first_causes["statistic"] == "count", "fls_missed"].sum())
+    # Not the scored n_cases of `fogseg validate`: these are all selection cases, before the
+    # undefined truths, hidden pixels and ignored labels are set aside.
+    log.info(
+        "Season %s, %d selection cases before scoring; first cause of the %d visible FLS misses: %s",
+        season,
+        len(cases),
+        n_missed,
+        ", ".join(f"{row.variable} {row.fls_missed:.1%}" for row in shares.itertuples()),
+    )
+    log.info("Wrote %s", out_path)
 
 
 def log_decision(name: str, decision: Decision, report_only: bool = False) -> None:
@@ -235,6 +466,7 @@ def cmd_tune(args: argparse.Namespace) -> None:
     from fogseg.dynamic_threshold import DynamicParams
     from fogseg.label_store import label_store_path
     from fogseg.labels import LabelParams
+    from fogseg.splits import read_splits, selection_cases, split_parameters, splits_path
     from fogseg.tuning import tune_parameter
     from fogseg.validation import (
         TRUTH_NO,
@@ -243,6 +475,8 @@ def cmd_tune(args: argparse.Namespace) -> None:
         observation_paths,
         read_observations,
         season_cases,
+        season_days,
+        season_start,
     )
 
     cfg = load_config(args.config)
@@ -252,6 +486,8 @@ def cmd_tune(args: argparse.Namespace) -> None:
     dynamic = DynamicParams.from_config(labels_cfg["dynamic"])
 
     data_dir = Path(stations_cfg["data_dir"])
+    split_path = splits_path(data_dir, season)
+    splits = read_splits(split_path, split_parameters(stations_cfg, season, *season_days(cfg, season)))
     observations = read_observations(data_dir)
 
     # The store only supplies the scenes: every case is relabelled below, so either mode's store will do.
@@ -261,13 +497,20 @@ def cmd_tune(args: argparse.Namespace) -> None:
         xr.open_zarr(store_path, consolidated=False) as labels,
     ):
         # Unlike `validate`, the hidden test takes the config's thresholds, as the relabelling does.
-        cases = deduplicate(season_cases(data, labels, observations, cfg, season, params))
+        # Only the selection cases choose: the held-out fold never reaches the tuning
+        cases = selection_cases(
+            deduplicate(season_cases(data, labels, observations, cfg, season, params)),
+            splits,
+            season_start(cfg, season),
+            stations_cfg,
+        )
         cases = cases[cases["truth_fls"].isin([TRUTH_NO, TRUTH_YES]) & ~cases["hidden"]]
         if cases.empty:
             log.warning(
-                "No station observation with a known truth matches a scene of season %s; check %s",
+                "No selection case with a known truth in season %s; check %s and %s",
                 season,
                 ", ".join(str(path) for path in observation_paths(data_dir)),
+                split_path,
             )
             return
 
@@ -459,6 +702,19 @@ def main() -> None:
     label.add_argument("--overwrite", action="store_true", help="replace the label store if it exists")
     label.set_defaults(func=cmd_label)
 
+    dem_cmd = sub.add_parser("dem", help="average the Copernicus DEM onto the SEVIRI grid (resumable)")
+    dem_cmd.add_argument("--config", default="configs/default.yaml")
+    dem_cmd.add_argument("--overwrite", action="store_true", help="replace the DEM store if it exists")
+    dem_cmd.set_defaults(func=cmd_dem)
+
+    era5_cmd = sub.add_parser(
+        "era5",
+        help="download ERA5 surface fields and put them on the SEVIRI grid (resumable, needs a CDS key)",
+    )
+    era5_cmd.add_argument("--config", default="configs/default.yaml")
+    era5_cmd.add_argument("--overwrite", action="store_true", help="replace the ERA5 store if it exists")
+    era5_cmd.set_defaults(func=cmd_era5)
+
     stations = sub.add_parser(
         "stations", help="download METAR and SYNOP observations of the dataset nights (resumable)"
     )
@@ -473,7 +729,28 @@ def main() -> None:
     validate.add_argument(
         "--final", action="store_true", help="allow the test season, which is scored once at the end"
     )
+    validate.add_argument(
+        "--open-held-out",
+        action="store_true",
+        help="also score the held-out cases of the tuning season, once per phase; written to *_with_held_out.csv "
+        f"and listed in {HELD_OUT_LOG}",
+    )
     validate.set_defaults(func=cmd_validate)
+
+    split = sub.add_parser(
+        "split", help="draw the night blocks and station cells of the tuning season into the folds"
+    )
+    split.add_argument("--config", default="configs/default.yaml")
+    split.add_argument("--season", help="default: stations.tune_season of the config")
+    split.add_argument("--overwrite", action="store_true", help="redraw the folds if the file exists")
+    split.set_defaults(func=cmd_split)
+
+    diagnose = sub.add_parser(
+        "diagnose", help="find why visible station fog is missed, on the selection cases of the tuning season"
+    )
+    diagnose.add_argument("--config", default="configs/default.yaml")
+    diagnose.add_argument("--season", help="default and only allowed: stations.tune_season of the config")
+    diagnose.set_defaults(func=cmd_diagnose)
 
     tune = sub.add_parser(
         "tune", help="score grids of the BTD offset and the fallback threshold on the tuning season"

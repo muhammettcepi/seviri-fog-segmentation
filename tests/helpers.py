@@ -6,12 +6,24 @@ import datetime as dt
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import xarray as xr
 from pyproj import CRS
 
 from fogseg.build import variable_length_strings
 from fogseg.dynamic_threshold import DynamicParams
 from fogseg.labels import LabelParams
+from fogseg.splits import split_parameters, splits_path, write_splits
+from fogseg.validation import season_days
+
+
+def save_splits(cfg: dict, splits: pd.DataFrame, season: str = "2023-24") -> Path:
+    """Write `splits` as `fogseg split` does, with the parameters of `cfg` recorded next to it."""
+    stations_cfg = cfg["stations"]
+    path = splits_path(Path(stations_cfg["data_dir"]), season)
+    write_splits(path, splits, split_parameters(stations_cfg, season, *season_days(cfg, season)))
+    return path
+
 
 # The real SEVIRI geostationary projection and our Central Europe crop, but with 4 x 6 big pixels
 GEOS = CRS.from_proj4("+proj=geos +h=35785831 +a=6378169 +rf=295.488065897014 +lon_0=0 +units=m +no_defs")
@@ -133,7 +145,7 @@ def add_station_grid(dataset: xr.Dataset) -> xr.Dataset:
 def make_station_dataset(path: Path, n_scenes: int = 3) -> Path:
     """Like `make_label_dataset`, with `lon` / `lat` on (y, x) and one cold pixel at `COLD_PIXEL`.
 
-    The cold pixel (IR_108 230 K) is high cloud: its label is 0 and a station on it is hidden.
+    The cold pixel (IR_108 230 K) is high cloud: its label is 2 (obscured) and a station on it is hidden.
     """
     dataset = label_scenes(n_scenes=n_scenes, scene_sza=None, background_btd=1.8)
     dataset["bt"].loc[{"channel": "IR_108", "y": float(COLD_PIXEL[0]), "x": float(COLD_PIXEL[1])}] = 230.0
