@@ -28,6 +28,18 @@ FEATURE_GROUPS: dict[str, list[str]] = {
     "era5": ["t2m_minus_ir108", "skt_minus_ir108", "t2m_minus_d2m", "snow_depth"],
     "time": ["hours_after_21", "night_max_btd", "ir108_change"],
     "rule": ["rule_fog", "rule_ignore"],
+    # The inputs of Jahani et al. (2025, AMT 18, 1927, Sect. 3.4): four infrared quantities, each with its
+    # standard deviation in a 3 x 3 window. They use no 3.9 um band, so they work by day and by night alike.
+    "jahani": [
+        "jahani_bt120",
+        "jahani_d087_120",
+        "jahani_d108_120",
+        "jahani_d120_134",
+        "jahani_std3_bt120",
+        "jahani_std3_d087_120",
+        "jahani_std3_d108_120",
+        "jahani_std3_d120_134",
+    ],
 }
 
 
@@ -93,6 +105,43 @@ def time_features(btd: np.ndarray, ir108: np.ndarray, times: np.ndarray) -> dict
     }
 
 
+def jahani_features(band: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """The `jahani` feature group: BT12.0 and three band differences, each with its 3 x 3 standard deviation."""
+    ir120 = band["IR_120"]
+    quantities = {
+        "bt120": ir120,
+        "d087_120": band["IR_087"] - ir120,
+        "d108_120": band["IR_108"] - ir120,
+        "d120_134": ir120 - band["IR_134"],
+    }
+    return {f"jahani_{name}": values for name, values in quantities.items()} | {
+        f"jahani_std3_{name}": per_scene_local_std(values) for name, values in quantities.items()
+    }
+
+
+def band_features(band: dict[str, np.ndarray], groups: list[str]) -> dict[str, np.ndarray]:
+    """The groups computed from the satellite bands alone: `bt`, `differences`, `texture` and `jahani`."""
+    ir039, ir108 = band["IR_039"], band["IR_108"]
+    btd = ir108 - ir039
+    features: dict[str, np.ndarray] = {}
+    if "bt" in groups:
+        features |= {f"bt_{channel}": values for channel, values in band.items()}
+    if "differences" in groups:
+        features |= {
+            "d108_039": btd,
+            "d108_120": ir108 - band["IR_120"],
+            "d087_108": band["IR_087"] - ir108,
+            "d120_134": band["IR_120"] - band["IR_134"],
+            "d108_062": ir108 - band["WV_062"],
+            "emissivity_39": emissivity_39(ir039, ir108),
+        }
+    if "texture" in groups:
+        features |= {"std3_ir108": per_scene_local_std(ir108), "std3_btd": per_scene_local_std(btd)}
+    if "jahani" in groups:
+        features |= jahani_features(band)
+    return features
+
+
 def night_feature_stack(
     bt: np.ndarray,
     times: np.ndarray,
@@ -110,23 +159,10 @@ def night_feature_stack(
     names = feature_names(groups)
 
     band = {channel: bt[:, index] for index, channel in enumerate(CHANNELS)}
-    ir039, ir108 = band["IR_039"], band["IR_108"]
-    btd = ir108 - ir039
-    features: dict[str, np.ndarray] = {}
+    ir108 = band["IR_108"]
+    btd = ir108 - band["IR_039"]
+    features = band_features(band, groups)
 
-    if "bt" in groups:
-        features |= {f"bt_{channel}": values for channel, values in band.items()}
-    if "differences" in groups:
-        features |= {
-            "d108_039": btd,
-            "d108_120": ir108 - band["IR_120"],
-            "d087_108": band["IR_087"] - ir108,
-            "d120_134": band["IR_120"] - band["IR_134"],
-            "d108_062": ir108 - band["WV_062"],
-            "emissivity_39": emissivity_39(ir039, ir108),
-        }
-    if "texture" in groups:
-        features |= {"std3_ir108": per_scene_local_std(ir108), "std3_btd": per_scene_local_std(btd)}
     if "era5" in groups:
         features |= {
             "t2m_minus_ir108": era5["t2m"] - ir108,

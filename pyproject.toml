@@ -34,6 +34,8 @@ dev = ["pytest", "ruff==0.17.*"]
 notebooks = ["nbclient", "ipykernel", "jupyter"]
 # the U-Net; CUDA users install torch from the PyTorch index first
 model = ["torch", "mlflow"]
+# the methods from the literature that `fogseg baseline` rebuilds (Jahani et al. 2025 uses XGBoost)
+baselines = ["xgboost"]
 
 [project.scripts]
 fogseg = "fogseg.cli:main"

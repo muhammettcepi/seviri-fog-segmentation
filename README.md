@@ -123,6 +123,10 @@ held-out cases are spent for choosing; every opening is listed in `stations/held
 2024-25 is still closed and is the clean test. Protocol, cross-validation, maps and caveats are in
 [`docs/notes/unet.md`](docs/notes/unet.md).
 
+The model of Jahani et al. (2025), XGBoost on SEVIRI infrared bands without the 3.9 µm channel, rebuilt on the same
+night cases, reaches POD 0.546 at FAR 0.268 on the held-out cases: the U-Net finds 0.29 more of the fog (95 % interval
++0.24 to +0.35) at the same FAR. Details in [`docs/notes/baselines.md`](docs/notes/baselines.md).
+
 ## How the parts fit together
 
 ```mermaid
@@ -210,6 +214,7 @@ flowchart LR
 | The U-Net's fog probability and label of every pixel, `predictions_unet.zarr` | `fogseg predict` ([`unet_predict.py`](src/fogseg/unet_predict.py)) |
 | The U-Net against the teacher and the rule on the held-out cases, once | `fogseg evaluate` ([`unet_eval.py`](src/fogseg/unet_eval.py)) |
 | The U-Net protocol, its cross-validation and held-out results | [`docs/notes/unet.md`](docs/notes/unet.md) |
+| A method from the literature (Jahani et al. 2025) rebuilt and scored on the same cases | `fogseg baseline` ([`baseline.py`](src/fogseg/baseline.py)), [`docs/notes/baselines.md`](docs/notes/baselines.md) |
 | A wider U-Net on a Colab GPU, compared on the cross-validation | [`notebooks/03_train_unet_colab.ipynb`](notebooks/03_train_unet_colab.ipynb) |
 | The protocol, the re-scored baseline, the miss diagnosis and the phase B and C results | [`docs/notes/better_labels.md`](docs/notes/better_labels.md) |
 | The station check, the tuning decisions and where the labels fail | [`docs/notes/station_validation.md`](docs/notes/station_validation.md) |
