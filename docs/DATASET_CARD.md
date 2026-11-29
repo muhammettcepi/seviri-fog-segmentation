@@ -96,10 +96,11 @@ The four solar channels (VIS006, VIS008, IR_016, HRV) are left out: they carry n
 ## Labels
 
 Weak labels for fog and low stratus, made by `fogseg label` from the dataset above. There is one
-Zarr store per mode, next to the dataset: `labels_fixed.zarr` and `labels_dynamic.zarr` (folder
+Zarr store per mode, next to the dataset: `labels_fixed.zarr`, `labels_dynamic.zarr` and `labels_teacher.zarr`
+([below](#teacher-labels-the-configured-labels)) (folder
 `labels.output_dir` in [`configs/default.yaml`](../configs/default.yaml)). They have the same
-`time`, `y` and `x` as the dataset, so `xr.merge([dataset, labels])` lines them up. The default mode
-is `fixed`.
+`time`, `y` and `x` as the dataset, so `xr.merge([dataset, labels])` lines them up. The configured mode
+is `teacher`; `labels_fixed.zarr`, made by the rule described next, is the fallback and benchmark.
 
 | Value | Meaning |
 |---|---|
@@ -237,6 +238,45 @@ cases (POD 0.50 against 0.45, FAR 0.27 against 0.28; 95 % interval of the gain +
 `configs/default.yaml` sets `texture: none`, `fog_index: emissivity` and `emissivity_max: 0.81`, and the fixed label
 store is made with it. The statistics above describe the 4.0 K rule.
 
+### Teacher labels (the configured labels)
+
+`fogseg label --mode teacher` writes a third store, `labels_teacher.zarr`, with a per-pixel classifier trained on the
+station truth instead of a rule. **These are the configured labels** (`labels.mode: teacher`), kept as a stated
+exception to the keep rule (see below). The store has `label`, with the same values as above, and one more variable:
+
+| Variable | Dimensions | Content |
+|---|---|---|
+| `label` | time, y, x | `uint8`: `0`, `1`, `2` or `255` |
+| `fog_probability` | time, y, x | `uint8`: round(p × 250), so 0 to 250 for p from 0 to 1; `255` where p is undefined (untrusted pixel, no ERA5 when that group is used, or obscured) |
+
+`label` is `1` where p is above p* = 0.25 by more than 0.1 and `0` where it is below p* by more than 0.1. Untrusted
+pixels are `255` and obscured pixels `2`, as in the rule; `255` also marks the band of ±0.1 around p*. No local
+correction is applied. The store attributes hold the setting, p*, the half-width, the feature groups, the model path, the
+scikit-learn version and the label options.
+
+How it was made: a histogram-based gradient boosting classifier (learning rate 0.05, 63 leaves) on the brightness
+temperatures, their differences, texture, geometry, terrain, time, the label of the kept phase B rule and ERA5 (2 m
+temperature, skin temperature, dewpoint, snow depth), trained on the visible station cases of the selection nights and
+stations of the 2023-24 season and calibrated with isotonic regression; p* is where the out-of-fold FAR is 0.28. On the
+held-out nights and stations (full count) it has POD 0.873 at FAR 0.293, against 0.500 and 0.271 for the kept phase B
+rule (POD gain +0.373, 95 % interval +0.298 to +0.475; FAR difference −0.026 to +0.045). The pre-registered keep rule
+does not allow a higher FAR, so by the rule it is not kept; the owner kept it as a stated exception, because the FAR
+difference is not significant and the POD gain is large. On stations it has not seen, POD is 0.795 against the rule's
+0.410 at the same FAR, so the gain is not only a learned fog rate per location. ERA5 adds about 0.13 POD in the
+cross-validation, about equally at SYNOP stations (whose reports ERA5 assimilates) and at airports 25 km or more from
+any SYNOP station. The 2024-25 test season is the independent check of this choice. Details are in
+[`docs/notes/better_labels.md`](notes/better_labels.md#phase-c-station-trained-teacher).
+
+Share of all pixels, 608 scenes:
+
+| Store | 0 | 1 | 2 | 255 | Fog among decided |
+|---|---|---|---|---|---|
+| `labels_fixed_btd4` (4.0 K rule, phase A) | 0.301 | 0.151 | 0.394 | 0.154 | 0.334 |
+| `labels_fixed` (kept phase B rule, fallback) | 0.293 | 0.156 | 0.394 | 0.156 | 0.347 |
+| `labels_teacher` (configured) | 0.222 | 0.276 | 0.394 | 0.108 | 0.555 |
+
+The obscured share is the same by construction.
+
 ### Limitations
 
 - **Weak labels are not ground truth.** They come from a rule on satellite data. Against stations they
@@ -295,7 +335,7 @@ Two stores on the same grid, used to check and later to improve the labels; neit
 fogseg fetch --workers 2     # 608 scenes, ~4-8 h, resumable (needs a EUMETSAT API key)
 fogseg build                 # ~1-3 min
 fogseg label --mode fixed    # labels_fixed.zarr
-fogseg label --mode dynamic  # labels_dynamic.zarr
+fogseg label --mode dynamic  # labels_dynamic.zarr; needs fog_index: btd, as dynamic mode finds a BTD peak
 fogseg stations              # station reports for the check; SYNOP takes many hours (Ogimet rate limit)
 fogseg dem                   # dem_ceu.zarr, ~3 min
 fogseg era5                  # era5_ceu.zarr (needs ~/.cdsapirc)
@@ -303,4 +343,6 @@ fogseg split                 # held-out nights and stations of the training seas
 fogseg validate --season 2023-24   # selection cases; add --open-held-out to score the held-out set (logged)
 fogseg diagnose              # why visible fog is missed, selection cases only
 fogseg experiment --phase B  # label variants, cross-validated on the selection cases
+fogseg teacher               # phase C (with mode: fixed): the station-trained model, processed/teacher.joblib
+fogseg label --mode teacher  # labels_teacher.zarr, the configured labels, ~2.5 min
 ```

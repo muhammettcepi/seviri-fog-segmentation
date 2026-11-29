@@ -523,7 +523,8 @@ def experiment_config(tmp_path: Path) -> dict:
 
     cfg = load_config("configs/default.yaml")
     cfg["data"] |= {"processed_path": str(tmp_path / "season.zarr"), "log_dir": str(tmp_path / "logs")}
-    cfg["labels"] |= dataclasses.asdict(TEST_PARAMS)
+    # Phases B and C compare against the rule, on the case table of its fixed labels
+    cfg["labels"] |= {**dataclasses.asdict(TEST_PARAMS), "mode": "fixed"}
     cfg["time"]["seasons"][0] |= {"start": "2023-11-20", "end": "2023-11-22"}
     cfg["stations"] |= {**STATIONS_CFG, "data_dir": str(data_dir), "matched_far": 0.6}
 

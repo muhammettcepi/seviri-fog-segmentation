@@ -33,9 +33,10 @@ time:
 # Fog / low-stratus labels (0 not fog, 1 fog, 255 ignore).
 # Thresholds measured on the 2023-24 training season; evidence and reasons in docs/notes/btd_exploration.md.
 labels:
-  # fixed | dynamic; fixed 4.0 K scores best against the 2023-24 stations (Heidke and Peirce skill),
-  # see docs/notes/station_validation.md
-  mode: fixed
+  # fixed | dynamic | teacher. teacher: the station-trained classifier of phase C, kept as a stated exception to
+  # the keep rule (held-out POD 0.87 against 0.50, FAR 0.29 against 0.27, the FAR difference not significant), see
+  # docs/notes/better_labels.md; labels_fixed.zarr (the rule below) stays as the fallback and benchmark
+  mode: teacher
   output_dir: "/mnt/d/fogseg-data/processed"
   figures_dir: "/mnt/d/fogseg-data/figures/inspect"
   night_min_sza: 95.0
@@ -107,3 +108,11 @@ stations:
   temporal_relax_grid: [0.5, 1.0, 1.5]
   parallax_cloud_top_m: 500.0
   elevation_diff_bins: [-100.0, 100.0]
+
+# Per-pixel classifier trained on station truth (`fogseg teacher`), used by `fogseg label --mode teacher`
+teacher:
+  model_path: "/mnt/d/fogseg-data/processed/teacher.joblib"
+  ignore_halfwidth: 0.1   # labels are ignored within this probability of the matched-FAR threshold
+  idw_length_km: [25, 50, 100]
+  feature_groups: [bt, differences, texture, geometry, terrain, time, rule, era5]
+  probability_grid: [0.10, 0.90, 0.01]   # start, stop (included), step
