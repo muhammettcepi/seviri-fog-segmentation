@@ -1094,6 +1094,88 @@ def cmd_baseline_held_out(args: argparse.Namespace) -> None:
     log.info("Wrote %s and %s", paths["held_out_table"], paths["held_out_record"])
 
 
+def study_curves(
+    cfg: dict, cases: pd.DataFrame, params: LabelParams, season: str, chosen: dict, data_dir: Path
+) -> pd.DataFrame:
+    """The POD-FAR curves of the Jahani models, the teacher, the U-Net and FogPy, and the rule as a point, each
+    case scored once. The teacher's and the U-Net's are their saved out-of-fold probabilities."""
+    import numpy as np
+    import pandas as pd
+
+    from fogseg.baseline import FOGPY
+    from fogseg.baseline_study import (
+        CURVE_MARGINS,
+        CURVE_PROBABILITIES,
+        curve,
+        labels_point,
+        mean_oof,
+        oof_at_cases,
+    )
+
+    parts = [
+        curve(mean_oof(probs, cases), cases, CURVE_PROBABILITIES, f"jahani_{name}")
+        for name, probs in chosen.items()
+    ]
+    for method, (file_name, column) in {
+        "teacher": ("teacher_oof.csv", "p_oof"),
+        "unet": ("unet_oof.csv", "p"),
+    }.items():
+        path = data_dir / file_name
+        if not path.exists():
+            log.warning("%s is missing; the %s curve is left out", path, method)
+            continue
+        oof = pd.read_csv(path, dtype={"station": str}, parse_dates=["scene_time"])
+        parts.append(curve(oof_at_cases(oof, cases, column), cases, CURVE_PROBABILITIES, method))
+    try:
+        margin = store_margins(cfg, cases, params, FOGPY, season)
+    except FileNotFoundError as error:
+        log.warning("%s; the FogPy curve is left out", error)
+    else:
+        parts += [
+            curve(margin, cases, CURVE_MARGINS, "fogpy"),
+            curve(margin, cases, np.array([0.0]), "fogpy_native"),
+        ]
+    parts.append(labels_point(cases["label"].to_numpy().astype("uint8"), cases, "rule"))
+    return pd.concat(parts, ignore_index=True)
+
+
+def cmd_baseline_study(args: argparse.Namespace) -> None:
+    import json
+
+    from fogseg.baseline import JAHANI, baseline_params
+    from fogseg.baseline_study import STUDY_GROUPS, jahani_grid, performance_diagram, tuning_and_ablation
+    from fogseg.experiment import RULE_MODE, check_rule_mode, experiment_cases
+    from fogseg.labels import LabelParams
+    from fogseg.teacher import TeacherParams, teacher_record
+
+    cfg = load_config(args.config)
+    labels_cfg, stations_cfg = cfg["labels"], cfg["stations"]
+    season = args.season or stations_cfg["tune_season"]
+    require_tune_season(stations_cfg, season, "used for the baseline study")
+    check_rule_mode(labels_cfg["mode"], "fogseg baseline-study")
+
+    data_dir = Path(stations_cfg["data_dir"])
+    selection, _ = experiment_cases(cfg, season)
+    params = LabelParams.from_config(labels_cfg)
+    base = baseline_params(TeacherParams.from_config(cfg["teacher"]), JAHANI)
+    features = baseline_case_features(cfg, selection, params, STUDY_GROUPS)
+    table, chosen, best = tuning_and_ablation(features, selection, base, stations_cfg)
+    curves = study_curves(cfg, selection, params, season, chosen, data_dir)
+
+    table_path, curves_path = data_dir / "baseline_study_cv.csv", data_dir / "baseline_study_curves.csv"
+    record_path = data_dir / "baseline_study_config.json"
+    figure_path = Path(args.figure) if args.figure else data_dir / f"performance_diagram_{season}.png"
+    settings = {"grid": [options for _, options in jahani_grid()], "tuned": best, "groups": STUDY_GROUPS}
+    record = teacher_record(season, RULE_MODE, params, stations_cfg, settings, data_dir)
+    write_atomically(table_path, table.to_csv(index=False))
+    write_atomically(curves_path, curves.to_csv(index=False))
+    write_atomically(record_path, json.dumps(record, indent=2))
+    title = f"Selection cases {season}, each case once, full count"
+    performance_diagram(curves, stations_cfg["matched_far"], title, figure_path)
+    log.info("Tuned Jahani setting: %s", best)
+    log.info("Wrote %s, %s, %s and %s", table_path, curves_path, record_path, figure_path)
+
+
 def decision_record(decision: KeepDecision | None) -> dict | None:
     """A keep decision as a JSON-ready dict, None for no decision."""
     import dataclasses
@@ -1884,6 +1966,16 @@ def add_model_commands(sub: argparse._SubParsersAction) -> None:
         help="score the saved baseline with the rule, the teacher and the U-Net on the held-out cases, once",
     )
     baseline.set_defaults(func=cmd_baseline)
+
+    study = sub.add_parser(
+        "baseline-study",
+        help="on the selection cases only: tune Jahani's model, add the 3.9 um band to it, and draw the "
+        "POD-FAR curves of every method",
+    )
+    study.add_argument("--config", default="configs/default.yaml")
+    study.add_argument("--season", help="default and only allowed: stations.tune_season of the config")
+    study.add_argument("--figure", help="where to save the performance diagram (default: next to the tables)")
+    study.set_defaults(func=cmd_baseline_study)
 
     train = sub.add_parser(
         "train", help="cross-validate the U-Net settings on the tuning season, then fit and save the winner"
