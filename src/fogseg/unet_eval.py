@@ -16,6 +16,11 @@ NOTE = "reported, not used for any choice"
 
 def labels_at_cases(store: xr.Dataset, cases: pd.DataFrame) -> np.ndarray:
     """The label of the store at the scene and pixel of every case."""
+    return values_at_cases(store, cases, "label").astype(np.uint8)
+
+
+def values_at_cases(store: xr.Dataset, cases: pd.DataFrame, variable: str) -> np.ndarray:
+    """A (time, y, x) variable of the store at the scene and pixel of every case."""
     scene = pd.Index(store["time"].values).get_indexer(cases["scene_time"])
     if (scene < 0).any():
         name = store.encoding.get("source", "the label store")
@@ -26,7 +31,7 @@ def labels_at_cases(store: xr.Dataset, cases: pd.DataFrame) -> np.ndarray:
         "y": xr.DataArray(cases["iy"].to_numpy(), dims="case"),
         "x": xr.DataArray(cases["ix"].to_numpy(), dims="case"),
     }
-    return store["label"].isel(at_cases).values.astype(np.uint8)
+    return store[variable].isel(at_cases).values
 
 
 def case_grid(labels: np.ndarray, cases: pd.DataFrame) -> pd.DataFrame:
