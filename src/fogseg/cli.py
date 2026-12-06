@@ -864,24 +864,82 @@ def baseline_case_features(
         return case_features(data, cases, static, None, params, groups)
 
 
+def store_baseline_attrs(cfg: dict, name: str) -> tuple[Path, dict]:
+    """The path and attributes of the store of a baseline run outside this package."""
+    import zarr
+
+    from fogseg.baseline import STORE_SCRIPTS, store_baseline_path
+
+    path = store_baseline_path(Path(cfg["labels"]["output_dir"]), name)
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found; make it with {STORE_SCRIPTS[name]}")
+    return path, dict(zarr.open_group(path, mode="r").attrs)
+
+
+def baseline_settings(cfg: dict, name: str) -> dict:
+    """What a baseline's record holds next to the phase B record: its teacher settings, or its store."""
+    import dataclasses
+
+    from fogseg.baseline import MARGIN_GRID, STORE_BASELINES, baseline_params
+    from fogseg.teacher import TeacherParams
+
+    if name not in STORE_BASELINES:
+        return dataclasses.asdict(baseline_params(TeacherParams.from_config(cfg["teacher"]), name))
+    path, attrs = store_baseline_attrs(cfg, name)
+    recorded = ("season", "created", "source_created", "fogpy_commit")
+    return {
+        "name": name,
+        "store": str(path),
+        **{key: attrs.get(key) for key in recorded},
+        "margin_grid": MARGIN_GRID,
+    }
+
+
+def store_margins(cfg: dict, cases: pd.DataFrame, params: LabelParams, name: str, season: str):
+    """The stored margin of a baseline at every case, NaN where the pixel is untrusted, as for every method."""
+    import numpy as np
+    import xarray as xr
+
+    from fogseg.baseline import check_store_baseline
+    from fogseg.unet_eval import values_at_cases
+
+    path, attrs = store_baseline_attrs(cfg, name)
+    with xr.open_zarr(cfg["data"]["processed_path"], consolidated=False) as data:
+        check_store_baseline(attrs, data.attrs, season, path)
+    with xr.open_zarr(path, consolidated=False) as store:
+        margin = values_at_cases(store, cases, "margin").astype("float64")
+    trusted = baseline_case_features(cfg, cases, params, [])["trusted"].to_numpy()
+    return np.where(trusted, margin, np.nan)
+
+
+def fit_model_baseline(cfg: dict, selection: pd.DataFrame, params: LabelParams, name: str) -> pd.DataFrame:
+    """Cross-validate a model baseline on the selection cases, then fit and save it at its matched p*."""
+    from fogseg.baseline import BASELINES, baseline_params, cross_validate_baseline, matched_p_star
+    from fogseg.teacher import TeacherParams, fit_teacher, save_teacher
+
+    stations_cfg = cfg["stations"]
+    base = baseline_params(TeacherParams.from_config(cfg["teacher"]), name)
+    features = baseline_case_features(cfg, selection, params, base.feature_groups)
+    table, fold_probs = cross_validate_baseline(features, selection, name, base, stations_cfg)
+    p_star = matched_p_star(table, name)
+    setting = (name, BASELINES[name][1])
+    model = fit_teacher(features, selection, setting, fold_probs, p_star, base, params, stations_cfg["seed"])
+    save_teacher(model, Path(base.model_path))
+    log.info("Wrote %s", base.model_path)
+    return table
+
+
 def cmd_baseline(args: argparse.Namespace) -> None:
     if args.held_out:
         cmd_baseline_held_out(args)
         return
 
-    import dataclasses
     import json
 
-    from fogseg.baseline import (
-        BASELINES,
-        baseline_params,
-        baseline_paths,
-        cross_validate_baseline,
-        matched_p_star,
-    )
+    from fogseg.baseline import STORE_BASELINES, baseline_paths, cross_validate_margin
     from fogseg.experiment import RULE_MODE, check_rule_mode, experiment_cases
     from fogseg.labels import LabelParams
-    from fogseg.teacher import TeacherParams, fit_teacher, save_teacher, teacher_record
+    from fogseg.teacher import teacher_record
 
     cfg = load_config(args.config)
     labels_cfg, stations_cfg = cfg["labels"], cfg["stations"]
@@ -900,9 +958,11 @@ def cmd_baseline(args: argparse.Namespace) -> None:
 
     selection, _ = experiment_cases(cfg, season)
     params = LabelParams.from_config(labels_cfg)
-    base = baseline_params(TeacherParams.from_config(cfg["teacher"]), args.name)
-    features = baseline_case_features(cfg, selection, params, base.feature_groups)
-    table, fold_probs = cross_validate_baseline(features, selection, args.name, base, stations_cfg)
+    if args.name in STORE_BASELINES:
+        margin = store_margins(cfg, selection, params, args.name, season)
+        table = cross_validate_margin(margin, selection, args.name, stations_cfg)
+    else:
+        table = fit_model_baseline(cfg, selection, params, args.name)
     for row in table[table["fold"] == "pooled"].itertuples():
         log.info(
             "Baseline %s at %g: pooled POD %.3f, FAR %.3f, CSI %.3f",
@@ -913,29 +973,25 @@ def cmd_baseline(args: argparse.Namespace) -> None:
             row.csi,
         )
 
-    p_star = matched_p_star(table, args.name)
-    setting = (args.name, BASELINES[args.name][1])
-    model = fit_teacher(features, selection, setting, fold_probs, p_star, base, params, stations_cfg["seed"])
-    save_teacher(model, Path(base.model_path))
     write_atomically(paths["cv"], table.to_csv(index=False))
-    record = teacher_record(season, RULE_MODE, params, stations_cfg, dataclasses.asdict(base), data_dir)
+    settings = baseline_settings(cfg, args.name)
+    record = teacher_record(season, RULE_MODE, params, stations_cfg, settings, data_dir)
     write_atomically(paths["config"], json.dumps(record, indent=2))
-    log.info("Wrote %s, %s and %s", paths["cv"], paths["config"], base.model_path)
+    log.info("Wrote %s and %s", paths["cv"], paths["config"])
 
 
 def baseline_sources(cfg: dict, held_out: pd.DataFrame, name: str, labels: dict) -> dict:
-    """The labels compared on the held-out cases: the rule, the baseline at both decisions, and the teacher and
-    the U-Net where their stores exist."""
+    """The labels compared on the held-out cases: the rule, the baseline at its matched FAR (if it has one) and
+    at its own decision, and the teacher and the U-Net where their stores exist."""
     import xarray as xr
 
     from fogseg.label_store import label_store_path
     from fogseg.unet_eval import labels_at_cases
 
-    sources = {
-        "rule": held_out["label"].to_numpy().astype("uint8"),
-        name: labels["matched"],
-        f"{name}_native": labels["native"],
-    }
+    sources = {"rule": held_out["label"].to_numpy().astype("uint8")}
+    if "matched" in labels:
+        sources[name] = labels["matched"]
+    sources[f"{name}_native"] = labels["native"]
     stores = {
         "teacher": label_store_path(Path(cfg["labels"]["output_dir"]), "teacher"),
         "unet": Path(cfg["unet"]["predictions_path"]),
@@ -949,14 +1005,41 @@ def baseline_sources(cfg: dict, held_out: pd.DataFrame, name: str, labels: dict)
     return sources
 
 
+def baseline_held_out_labels(
+    cfg: dict, held_out: pd.DataFrame, params: LabelParams, name: str, season: str, cv_path: Path
+) -> tuple[dict, dict]:
+    """The labels of a baseline at the held-out cases at both decisions, and the decision values to record."""
+    import pandas as pd
+
+    from fogseg.baseline import (
+        STORE_BASELINES,
+        baseline_labels,
+        baseline_params,
+        margin_labels,
+        matched_p_star,
+        reaches_far_target,
+    )
+    from fogseg.teacher import TeacherParams, load_teacher
+
+    if name in STORE_BASELINES:
+        # Without a shift at the FAR target, the edge of the grid would stand in for one; compare its own decision
+        cv = pd.read_csv(cv_path)
+        margin_star = matched_p_star(cv, name) if reaches_far_target(cv, name) else None
+        margin = store_margins(cfg, held_out, params, name, season)
+        return margin_labels(margin, margin_star), {"margin_star": margin_star}
+    base = baseline_params(TeacherParams.from_config(cfg["teacher"]), name)
+    model = load_teacher(Path(base.model_path), base.feature_groups)
+    features = baseline_case_features(cfg, held_out, params, base.feature_groups)
+    return baseline_labels(model, features), {"p_star": model.p_star, "setting": model.setting}
+
+
 def cmd_baseline_held_out(args: argparse.Namespace) -> None:
-    import dataclasses
     import json
 
-    from fogseg.baseline import baseline_labels, baseline_params, baseline_paths
+    from fogseg.baseline import baseline_paths
     from fogseg.experiment import RULE_MODE, check_same_config, check_split, experiment_cases
     from fogseg.labels import LabelParams
-    from fogseg.teacher import TeacherParams, load_teacher, teacher_record
+    from fogseg.teacher import teacher_record
     from fogseg.unet_eval import NOTE, comparison, held_out_table
     from fogseg.validation import season_start
 
@@ -975,19 +1058,20 @@ def cmd_baseline_held_out(args: argparse.Namespace) -> None:
             f"{paths['config']} not found; run `fogseg baseline --name {args.name}` first"
         )
     params = LabelParams.from_config(labels_cfg)
-    base = baseline_params(TeacherParams.from_config(cfg["teacher"]), args.name)
-    current = teacher_record(season, RULE_MODE, params, stations_cfg, dataclasses.asdict(base), data_dir)
+    settings = baseline_settings(cfg, args.name)
+    current = teacher_record(season, RULE_MODE, params, stations_cfg, settings, data_dir)
     check_same_config(json.loads(paths["config"].read_text(encoding="utf-8")), current)
-    model = load_teacher(Path(base.model_path), base.feature_groups)
 
     selection, held_out = experiment_cases(cfg, season, with_held_out=True)
     check_split(selection, held_out, stations_cfg["n_folds"])
     check_held_out_rule_table(cfg, season, data_dir, held_out)
-    features = baseline_case_features(cfg, held_out, params, base.feature_groups)
-    sources = baseline_sources(cfg, held_out, args.name, baseline_labels(model, features))
+    labels, decision = baseline_held_out_labels(cfg, held_out, params, args.name, season, paths["cv"])
+    sources = baseline_sources(cfg, held_out, args.name, labels)
     table = held_out_table(held_out, sources, stations_cfg["n_folds"])
     start = season_start(cfg, season)
-    pairs = [(args.name, "rule")] + [(other, args.name) for other in ("teacher", "unet") if other in sources]
+    # The baseline at the matched FAR where it has one, else at its own decision
+    compared = args.name if args.name in sources else f"{args.name}_native"
+    pairs = [(compared, "rule")] + [(other, compared) for other in ("teacher", "unet") if other in sources]
     comparisons = {
         f"{candidate}_vs_{reference}": comparison(
             held_out, sources, candidate, reference, stations_cfg, start
@@ -1003,7 +1087,7 @@ def cmd_baseline_held_out(args: argparse.Namespace) -> None:
         len(held_out),
     )
 
-    record = {"comparisons": comparisons, "p_star": model.p_star, "setting": model.setting, "note": NOTE}
+    record = {"comparisons": comparisons, **decision, "note": NOTE}
     write_atomically(paths["held_out_table"], table.to_csv(index=False))
     write_atomically(paths["held_out_record"], json.dumps(record, indent=2))
     log_comparisons(comparisons)
@@ -1790,8 +1874,9 @@ def add_model_commands(sub: argparse._SubParsersAction) -> None:
     baseline.add_argument(
         "--name",
         required=True,
-        choices=["jahani"],
-        help="jahani: Jahani et al. (2025), XGBoost on four SEVIRI infrared quantities and their texture",
+        choices=["jahani", "fogpy"],
+        help="jahani: Jahani et al. (2025), XGBoost on four SEVIRI infrared quantities and their texture; "
+        "fogpy: FogPy's night scheme (Cermak & Bendix 2007), from the store of scripts/fogpy_night.py",
     )
     baseline.add_argument(
         "--held-out",
