@@ -127,7 +127,9 @@ The model of Jahani et al. (2025), XGBoost on SEVIRI infrared bands without the 
 night cases, reaches POD 0.546 at FAR 0.268 on the held-out cases: the U-Net finds 0.29 more of the fog (95 % interval
 +0.24 to +0.35) at the same FAR. FogPy's night scheme (Cermak & Bendix 2007), run unchanged on the same scenes, reaches
 POD 0.724 at FAR 0.520 and no shift of its threshold brings its FAR near 0.28: the U-Net finds 0.11 more of the fog
-(+0.02 to +0.15) with a FAR 0.25 lower. Details in [`docs/notes/baselines.md`](docs/notes/baselines.md).
+(+0.02 to +0.15) with a FAR 0.25 lower. On the selection cases, tuning Jahani's model adds about 0.02 to 0.06 and
+the 3.9 µm band 0.08 to 0.10, and the U-Net's POD-FAR curve lies above every Jahani curve along the whole range.
+Details in [`docs/notes/baselines.md`](docs/notes/baselines.md).
 
 ## How the parts fit together
 

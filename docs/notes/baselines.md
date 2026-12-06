@@ -77,6 +77,69 @@ was chosen after this look.
 - The held-out cases have been looked at before (the openings log lists each look). This one chose nothing; the
   2024-25 test season remains the clean test for every method together.
 
+### Is the comparison fair? Three checks on the selection cases
+
+Three objections a reader can raise: Jahani's setting was tuned on their data, not ours, while ours were chosen by
+cross-validation here; the gap might be only the missing 3.9 µm band; and one FAR of 0.28 is a single operating
+point. `fogseg baseline-study` checks all three on the selection cases only. It opens nothing held out and changes no
+saved model (`stations/baseline_study_cv.csv`, `_curves.csv`, `_config.json`).
+
+**1. Tuning.** 18 XGBoost settings on Jahani's inputs (learning rate 0.05 / 0.1 / 0.3, depth 3 / 5 / 7, 100 / 300
+trees), cross-validated and chosen exactly as the teacher's settings were: the highest pooled POD at the matched FAR.
+The paper's setting is number 1, so a tie would keep it.
+
+| Inputs | Setting | Pooled POD | Pooled FAR |
+|---|---|---|---|
+| Jahani's eight | paper: lr 0.3, depth 5, 100 trees | 0.462 | 0.275 |
+| Jahani's eight | **tuned: lr 0.1, depth 3, 300 trees** | **0.525** | 0.280 |
+| Jahani's eight | range over all 18 settings | 0.336 to 0.525 | 0.264 to 0.280 |
+
+The tuned setting gains 0.06 at the matched FAR. Part of that, and much of the spread over the grid, comes from how
+the matched point is found: the calibrated probabilities come in steps, and one step of p* (0.01) can move the
+matched POD by 0.05. The curves below, which use every threshold, put the tuned setting only 0.02 above the paper's
+at FAR 0.28 (0.538 against 0.518), with the same best CSI (0.555 against 0.553). **Tuning helps Jahani's model a
+little; it does not close the gap.**
+
+**2. The 3.9 µm band.** The same model on Jahani's inputs plus BT10.8 − BT3.9 and its 3 × 3 standard deviation:
+
+| Inputs | Setting | Pooled POD | Pooled FAR |
+|---|---|---|---|
+| Jahani's eight + 3.9 µm | paper | 0.563 | 0.275 |
+| Jahani's eight + 3.9 µm | tuned | **0.608** | 0.280 |
+| for reference: teacher without ERA5 | its own CV | 0.723 | ≈ 0.28 |
+| for reference: teacher / U-Net | their own CV | 0.854 / 0.848 | ≈ 0.28 |
+
+The 3.9 µm band adds 0.08 to 0.10, and with tuning 0.15 over the paper's setting: a quarter to a third of the gap
+between Jahani's model (0.46) and the U-Net (0.85). The rest comes from what else the teacher and the U-Net use: the other band differences, ERA5, terrain,
+the viewing geometry and, for the U-Net, the spatial context.
+
+**3. Curves over every threshold.** Each method is scored once per selection case (50,896), with its mean
+out-of-fold probability (the teacher's `p_oof`, the U-Net's saved out-of-fold `p`, and the same for the three Jahani
+models), full count. The pooled numbers above count a case that is in two test parts twice, so the two differ a
+little.
+
+![Performance diagram: POD against success ratio on the selection cases](../figures/performance_diagram_2023-24.png)
+
+| Method | POD at FAR ≤ 0.28 | Best CSI (POD, FAR there) |
+|---|---|---|
+| Rule (phase B), one point | 0.410 at 0.256 | 0.359 |
+| Jahani-style, paper setting | 0.518 | 0.553 (0.831, 0.376) |
+| Jahani-style, tuned | 0.538 | 0.555 (0.834, 0.376) |
+| Jahani inputs + 3.9 µm, tuned | 0.616 | 0.575 (0.839, 0.354) |
+| Teacher | 0.865 | 0.649 (0.840, 0.259) |
+| U-Net | 0.848 | 0.640 (0.838, 0.270) |
+| FogPy, any shift | none (lowest FAR 0.457) | 0.411 (0.968, 0.584) |
+
+The teacher's and the U-Net's curves lie above all the Jahani curves along the whole range: at every FAR they find
+more fog. **The ranking does not depend on choosing FAR 0.28.** Jahani's model is at its best (CSI 0.55) only at a
+FAR of 0.38. The teacher and the U-Net reach CSI 0.64 to 0.65 at FAR 0.26 to 0.27.
+
+**What stays unequal.** The methods do not see the same information: by design, Jahani's model uses no 3.9 µm band,
+no weather data and no terrain. The comparison is between methods as published and as used at night, not between
+model types on equal inputs. Check 2 measures how much the 3.9 µm band alone is worth. Proposed for the 2024-25 test
+season: score the paper setting (the saved model) next to every other method, with the tuned setting beside it as a
+check.
+
 ## FogPy (night scheme of Cermak & Bendix 2007)
 
 FogPy: <https://github.com/pytroll/fogpy>, commit 4883d21 (June 2021, after release 1.2.0), GPL-3.0. Its night
@@ -167,4 +230,7 @@ fogseg baseline --name jahani --held-out         # once; next to the rule, the t
 ~/.venvs/fogpy/bin/python scripts/fogpy_night.py --config configs/local.yaml
 fogseg baseline --name fogpy                     # cross-validation of its margin on the selection cases
 fogseg baseline --name fogpy --held-out          # once; at its own decision when no shift reaches the FAR
+
+# Fairness checks on the selection cases only, ~1 min: tuning, the 3.9 um band, POD-FAR curves
+fogseg baseline-study --figure docs/figures/performance_diagram_2023-24.png
 ```
